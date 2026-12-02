@@ -7,12 +7,17 @@
 
 use std::cell::Cell;
 
-use crate::{Activation, Tensor};
+use crate::{Activation, RawTensor, Tensor};
 
 /// 加速后端。结果只允许和 CPU 版差浮点舍入。
 pub trait Backend: Sync {
     /// `a[M, K] · b[K, N]`，行优先。`b_is_weight` 表示 `b` 是长期不变的权重，后端可以缓存。
     fn matmul(&self, a: &Tensor, b: &Tensor, b_is_weight: bool) -> Option<Vec<f32>>;
+
+    /// `x[M, K] · w[N, K]^T + bias[N]`（原生 BF16/F32 行主序权重）。缺省退回 CPU。
+    fn linear_nt(&self, _x: &Tensor, _w: &RawTensor, _bias: Option<&[f32]>) -> Option<Vec<f32>> {
+        None
+    }
 
     /// 同 [`crate::ops::conv2d`]。
     #[allow(clippy::too_many_arguments)]

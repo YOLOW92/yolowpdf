@@ -1,6 +1,8 @@
 //! 两阶段 DETR 的查询选取：编码器输出的每个位置过一层线性 + 层归一化、打分，取分最高的若干个作
 //! 解码器的初始查询；初始参考框取各查询掩码（查询向量 · 掩码特征 > 0）的外接框（`mask_enhanced`）。
 
+use yolowpdf_gpu::{BatchExec, DevTensor};
+use yolowpdf_infer::exec::Exec;
 use yolowpdf_infer::{LayerNorm, Linear, Tensor, Weights, ops};
 
 use super::deform::Level;
@@ -153,6 +155,60 @@ impl QuerySelect {
             .map(|row| mask_box(row, mh, mw).map(|v| sigmoid(inverse_sigmoid(v))))
             .collect();
         (target, refs)
+    }
+
+    /// 显存驻留版查询选取（大矩阵 `linear`、`score`、`mq @ mf` 全在显存完成）。
+    pub(crate) fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        src: &DevTensor<'c, 'g>,
+        levels: &[Level],
+        mut mask_feat: DevTensor<'c, 'g>,
+    ) -> Result<(DevTensor<'c, 'g>, Vec<Bbox>), String> {
+        let sh = e.shape(src);
+        let (s, c) = (sh[0], sh[1]);
+        let valid_f32: Vec<f32> = anchor_valid(levels)
+            .into_iter()
+            .map(|ok| if ok { 1.0 } else { 0.0 })
+            .collect();
+        debug_assert_eq!(s, valid_f32.len());
+        let mut memory = e.clone_dev(src);
+        let mask_dev = e.upload_raw(&valid_f32, vec![s]);
+        e.scale_rows(&mut memory, &mask_dev);
+        drop(mask_dev);
+        let om = e.layer_norm(&self.norm, &e.linear(&self.linear, &memory));
+        drop(memory);
+        let scores_dev = e.linear(&self.score, &om);
+        let classes = e.shape(&scores_dev)[1];
+        let scores = e.download(&scores_dev)?;
+        drop(scores_dev);
+        let best: Vec<f32> = scores
+            .chunks_exact(classes)
+            .map(|r| r.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+            .collect();
+        let picked = topk(&best, self.num_queries);
+        let om_host = e.download(&om)?;
+        drop(om);
+        let q = picked.len();
+        let mut target_host = Vec::with_capacity(q * c);
+        for &i in &picked {
+            target_host.extend_from_slice(&om_host[i * c..(i + 1) * c]);
+        }
+        let target = e.upload_raw(&target_host, vec![q, c]);
+        let mq = self
+            .mask_query
+            .forward_on(e, &e.layer_norm(&self.decoder_norm, &target));
+        let mf_sh = e.shape(&mask_feat);
+        let (pc, mh, mw) = (mf_sh[0], mf_sh[1], mf_sh[2]);
+        e.reshape_dev(&mut mask_feat, vec![pc, mh * mw]);
+        let masks_dev = e.matmul_dev(&mq, &mask_feat);
+        drop((mq, mask_feat));
+        let masks = e.download(&masks_dev)?;
+        let refs = masks
+            .chunks_exact(mh * mw)
+            .map(|row| mask_box(row, mh, mw).map(|v| sigmoid(inverse_sigmoid(v))))
+            .collect();
+        Ok((target, refs))
     }
 }
 

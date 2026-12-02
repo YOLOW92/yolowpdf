@@ -74,14 +74,7 @@ pub(crate) fn decode_prefix(
 }
 
 fn inflate_prefix(input: &[u8], cap: usize) -> Result<Vec<u8>, DecodeError> {
-    if input.is_empty() || cap == 0 {
-        return Ok(Vec::new());
-    }
-    let out = inflate_core(input, true, cap, true)?;
-    if out.is_empty() && input.len() > 2 {
-        return inflate_core(&input[2..], false, cap, true);
-    }
-    Ok(out)
+    crate::hw::inflate::inflate_pdf(input, cap, true).map_err(|_| DecodeError::TooLarge)
 }
 
 fn int_param(params: Option<&Dictionary>, key: &[u8], default: i64) -> i64 {
@@ -98,82 +91,7 @@ fn early_change(params: Option<&Dictionary>) -> bool {
 /// zlib 格式；校验和错误或数据截断时保留已经解出的部分。
 /// 一个字节都解不出时按裸 deflate（跳过两字节头）再试一次：有些加密文件的 zlib 头和校验和是坏的。
 fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, DecodeError> {
-    if input.is_empty() {
-        return Ok(Vec::new());
-    }
-    let out = inflate_core(input, true, limit, false)?;
-    if out.is_empty() && input.len() > 2 {
-        return inflate_core(&input[2..], false, limit, false);
-    }
-    Ok(out)
-}
-
-fn inflate_core(
-    input: &[u8],
-    zlib: bool,
-    limit: usize,
-    early_stop: bool,
-) -> Result<Vec<u8>, DecodeError> {
-    use std::cell::RefCell;
-
-    use miniz_oxide::inflate::TINFLStatus;
-    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
-
-    thread_local! {
-        static INFLATE_STATE: RefCell<Box<DecompressorOxide>> =
-            RefCell::new(Box::<DecompressorOxide>::default());
-    }
-
-    // 整段压缩数据已在内存中，不设置 TINFL_FLAG_HAS_MORE_INPUT，避免截断输入在 NeedsMoreInput 上空转
-    let mut flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
-    if zlib {
-        flags |=
-            inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_IGNORE_ADLER32;
-    }
-    INFLATE_STATE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        state.init();
-        let cap = if early_stop {
-            limit
-        } else {
-            limit.saturating_add(1)
-        };
-        let init_min = if early_stop { 512 } else { 1024 };
-        let mut out = vec![0u8; input.len().saturating_mul(3).max(init_min).min(cap)];
-        let mut in_pos = 0;
-        let mut out_pos = 0;
-        loop {
-            let (status, read, written) =
-                decompress(&mut state, &input[in_pos..], &mut out, out_pos, flags);
-            in_pos += read;
-            out_pos += written;
-            if early_stop && out_pos >= limit {
-                out.truncate(limit);
-                return Ok(out);
-            }
-            match status {
-                TINFLStatus::HasMoreOutput => {
-                    if !early_stop && out_pos > limit {
-                        return Err(DecodeError::TooLarge);
-                    }
-                    let len = out.len().saturating_mul(2).min(cap);
-                    if len == out.len() {
-                        break;
-                    }
-                    out.resize(len, 0);
-                }
-                TINFLStatus::NeedsMoreInput
-                    if in_pos < input.len() && (read > 0 || written > 0) => {}
-                // 完成、输入截断或数据损坏：都保留已经解出的部分
-                _ => break,
-            }
-        }
-        if !early_stop && out_pos > limit {
-            return Err(DecodeError::TooLarge);
-        }
-        out.truncate(out_pos.min(limit));
-        Ok(out)
-    })
+    crate::hw::inflate::inflate_pdf(input, limit, false).map_err(|_| DecodeError::TooLarge)
 }
 
 /// LZW（9–12 位码，256 清表，257 结束）。EarlyChange=1 时码宽提前一个码切换（PDF 默认）。
@@ -469,9 +387,7 @@ fn png(data: &[u8], row: usize, bpp: usize, limit: usize) -> Result<Vec<u8>, Dec
                 }
             }
             2 => {
-                for i in 0..len {
-                    cur[i] = cur[i].wrapping_add(prev[i]);
-                }
+                crate::hw::scan::png_unfilter_up(&mut cur[..len], &prev[..len]);
             }
             3 => {
                 for i in 0..len {

@@ -1,7 +1,9 @@
 //! 行间公式：版面模型找出公式框，公式模型把框里的图认成 LaTeX。框里的普通文字行由流水线去掉。
 
 use std::path::Path;
+use std::sync::Arc;
 
+use yolowpdf_gpu::{Ctx, Owner, SharedWorker};
 use yolowpdf_infer::Weights;
 
 use crate::formula::{Decoder, Tokenizer, to_latex};
@@ -14,11 +16,10 @@ const DISPLAY_FORMULA: &str = "display_formula";
 /// [策略] 同类行间公式框的交并比去重阈值：轻量化 3 层解码器可能对同一公式产出多个近乎重合的查询框
 const FORMULA_NMS_IOU: f32 = 0.5;
 
-/// 版面检测加公式识别。
+/// 版面检测加公式识别（同时支持 CPU 与全程显存驻留 GPU 推理）。
 pub struct Math {
-    layout: Layout,
-    encoder: Encoder,
-    decoder: Decoder,
+    layout: Arc<Layout>,
+    formula: Arc<(Encoder, Decoder)>,
     tokenizer: Tokenizer,
 }
 
@@ -26,37 +27,91 @@ impl Math {
     pub fn load(layout_dir: &Path, formula_dir: &Path) -> Result<Math, String> {
         let cfg = read_json(formula_dir, "config.json")?;
         let generation = read_json(formula_dir, "generation_config.json")?;
-        // 编码器和解码器的权重在同一个文件里，读一次，建好就放掉
+        // 编码器和解码器的权重在同一个文件里，按需流式读取，建好就放掉
         let w = crate::read_weights(formula_dir)?;
         let decoder = Decoder::from_weights(&w, &cfg["text_config"], &generation)?;
         let encoder = Encoder::from_weights(&w, Config::from_json(&cfg)?)?;
         drop::<Weights>(w);
         Ok(Math {
-            layout: Layout::load(layout_dir)?,
-            encoder,
-            decoder,
+            layout: Arc::new(Layout::load(layout_dir)?),
+            formula: Arc::new((encoder, decoder)),
             tokenizer: Tokenizer::load(formula_dir)?,
         })
     }
 
-    /// 这页的行间公式框（按置信度做交并比去重后保持原阅读顺序）。
-    pub(crate) fn formula_boxes(&self, page: &Image) -> Result<Vec<Region>, String> {
-        let mut regions = self.layout.detect(page)?;
+    /// 这页的全部版面区域（优先显存驻留 GPU，失败自动退回 CPU）。
+    pub(crate) fn layout_regions(
+        &self,
+        worker: Option<&SharedWorker>,
+        page: &Image,
+    ) -> Result<Vec<Region>, String> {
+        if let Some(w) = worker {
+            let layout = self.layout.clone();
+            let img = page.clone();
+            if let Ok(Ok(regions)) = w.call(move |ctx: &Ctx<'_>| {
+                let owner: Owner = layout.clone();
+                layout.detect_on_gpu(ctx, owner, &img)
+            }) {
+                return Ok(regions);
+            }
+        }
+        self.layout.detect(page)
+    }
+
+    /// 这页的行间公式框（传入 GPU 工人时全程在显存跑版面模型，按置信度做交并比去重后保持原阅读顺序）。
+    pub(crate) fn formula_boxes_on(
+        &self,
+        worker: Option<&SharedWorker>,
+        page: &Image,
+    ) -> Result<Vec<Region>, String> {
+        let mut regions = self.layout_regions(worker, page)?;
         regions.retain(|r| r.kind == DISPLAY_FORMULA);
         Ok(dedup_boxes(regions, FORMULA_NMS_IOU))
     }
 
-    /// 认出一个框，得到一行 `$$…$$`；没认出内容时返回 `None`。
-    pub(crate) fn recognize(&self, page: &Image, r: &Region) -> Result<Option<Line>, String> {
+    /// 认出一个公式框：传入 GPU 工人时在单次 `BatchExec` 中连跑 ViT 编码器与 MTP-4 解码器，
+    /// `memory` 全程留在显存不回主机；GPU 出错（如 OOM）时自动退回 CPU。
+    pub(crate) fn recognize_on(
+        &self,
+        worker: Option<&SharedWorker>,
+        page: &Image,
+        r: &Region,
+    ) -> Result<Option<Line>, String> {
         let crop = crop_rect(page, r);
         if crop.width == 0 || crop.height == 0 {
             return Ok(None);
         }
-        let cfg = self.encoder.config();
-        let memory =
-            self.encoder
-                .encode(&preprocess_to(&crop, cfg.image_height, cfg.image_width))?;
-        let ids = self.decoder.generate(&memory, self.decoder.max_length())?;
+        let cfg = self.formula.0.config();
+        let pre = preprocess_to(&crop, cfg.image_height, cfg.image_width);
+        let ids = if let Some(w) = worker {
+            let pair = self.formula.clone();
+            let pre_gpu = pre.clone();
+            match w.call(move |ctx: &Ctx<'_>| -> Result<Vec<u32>, String> {
+                let owner: Owner = pair.clone();
+                let e = ctx.exec(1, owner);
+                let dx = e.upload(&pre_gpu);
+                let mem = pair.0.encode_on(&e, &dx)?;
+                drop(dx);
+                let out = pair
+                    .1
+                    .generate_guarded_on_gpu(&e, &mem, pair.1.max_length())?;
+                e.finish()?;
+                Ok(out)
+            }) {
+                Ok(Ok(ids)) => ids,
+                _ => {
+                    let memory = self.formula.0.encode(&pre)?;
+                    self.formula
+                        .1
+                        .generate_guarded(&memory, self.formula.1.max_length())?
+                }
+            }
+        } else {
+            let memory = self.formula.0.encode(&pre)?;
+            self.formula
+                .1
+                .generate_guarded(&memory, self.formula.1.max_length())?
+        };
         let latex = to_latex(&self.tokenizer.decode(&ids));
         let latex = latex.trim();
         Ok((!latex.is_empty()).then(|| Line {

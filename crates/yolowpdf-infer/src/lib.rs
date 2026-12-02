@@ -5,17 +5,20 @@
 //! 约定：图像特征是 `[C, H, W]`（PyTorch 的 NCHW 去掉 N），序列是 `[T, C]`。各算子的语义与
 //! PyTorch 同名算子一致（`torch.nn.functional`），实现上可以换更快的算法，但结果只允许浮点舍入差。
 
+#![deny(unsafe_op_in_unsafe_fn)]
+
 pub mod backend;
 pub mod exec;
 mod fastmath;
+pub mod hw;
 mod nn;
 pub mod ops;
-mod par;
+pub mod par;
 mod safetensors;
 
 pub use nn::{Activation, BN_EPS, BatchNorm, Conv2d, ConvTranspose2d, LayerNorm, Linear, erf};
 
-pub use safetensors::Weights;
+pub use safetensors::{DType, RawTensor, TensorMeta, WeightData, Weights};
 
 /// 一个 f32 张量，按行优先连续存放。
 #[derive(Debug, Clone, PartialEq)]

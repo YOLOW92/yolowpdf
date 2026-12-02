@@ -44,7 +44,271 @@ fn render_safe(s: &str) -> String {
         rest = &tail[word..];
     }
     out.push_str(rest);
-    collapse_spacing_runs(&out)
+    balance_latex_pda(&collapse_operatorname_spaces(&collapse_spacing_runs(&out)))
+}
+
+/// 折叠 `\operatorname{v e r s}` / `\operatorname*{a r g}` 里因 BPE 空格分词残留的纯字母间空格。
+fn collapse_operatorname_spaces(s: &str) -> String {
+    if !s.contains("\\operatorname") {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("\\operatorname") {
+        out.push_str(&rest[..pos]);
+        let after_cmd = &rest[pos + "\\operatorname".len()..];
+        let (star, after_star) = match after_cmd.strip_prefix('*') {
+            Some(r) => ("*", r),
+            None => ("", after_cmd),
+        };
+        let trimmed = after_star.trim_start_matches(' ');
+        if let Some(body) = trimmed.strip_prefix('{')
+            && let Some(close) = body.find('}')
+        {
+            let inner = &body[..close];
+            if !inner.contains('{')
+                && !inner.contains('\\')
+                && inner.contains(' ')
+                && inner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphabetic() || b == b' ' || b == b'-')
+            {
+                out.push_str("\\operatorname");
+                out.push_str(star);
+                out.push('{');
+                for b in inner.bytes() {
+                    if b != b' ' {
+                        out.push(b as char);
+                    }
+                }
+                out.push('}');
+                rest = &body[close + 1..];
+                continue;
+            }
+        }
+        out.push_str("\\operatorname");
+        rest = after_cmd;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 确定性 LaTeX 下推自动机（PDA）配平器：
+/// 对有效 LaTeX 零改动；对自回归截断/循环恢复后的公式自动补齐未闭合的 `{}`、`\left...\right.` 与
+/// `\begin{env}...\end{env}`，并丢弃孤立的多余 `}` / `\end{...}` / `\right`，保证 KaTeX 可解析。
+fn balance_latex_pda(s: &str) -> String {
+    #[derive(Debug, PartialEq, Eq)]
+    enum Open {
+        Brace,
+        Left,
+        Env(String),
+    }
+
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut stack: Vec<Open> = Vec::new();
+    let mut out = String::with_capacity(n + 16);
+    let mut i = 0usize;
+
+    let parse_env_arg = |pos: usize| -> Option<(String, usize)> {
+        let mut j = pos;
+        while j < n && bytes[j] == b' ' {
+            j += 1;
+        }
+        if j >= n || bytes[j] != b'{' {
+            return None;
+        }
+        let start = j + 1;
+        let mut k = start;
+        while k < n && bytes[k] != b'}' {
+            if !bytes[k].is_ascii_alphanumeric() && bytes[k] != b'*' {
+                return None;
+            }
+            k += 1;
+        }
+        if k > start && k < n && bytes[k] == b'}' {
+            Some((s[start..k].to_owned(), k + 1))
+        } else {
+            None
+        }
+    };
+
+    while i < n {
+        let b = bytes[i];
+        if b == b'\\' {
+            if i + 1 >= n {
+                // 尾部孤立反斜杠会令 KaTeX 报错，丢弃
+                break;
+            }
+            if !bytes[i + 1].is_ascii_alphabetic() {
+                // 表格/对齐环境内 `\\` 为换行：先闭合当前单元格内未闭合的 `{}` 与 `\left`
+                if bytes[i + 1] == b'\\' && stack.iter().any(|o| matches!(o, Open::Env(_))) {
+                    while let Some(top) = stack.last() {
+                        match top {
+                            Open::Brace => {
+                                stack.pop();
+                                out.push('}');
+                            }
+                            Open::Left => {
+                                stack.pop();
+                                out.push_str("\\right.");
+                            }
+                            Open::Env(_) => break,
+                        }
+                    }
+                    out.push_str("\\\\");
+                    i += 2;
+                    continue;
+                }
+                // 非字母转义（如 `\{`、`\}`, `\,`, `\ `）：原样保留，不参与括号栈
+                let ch_len = s[i + 1..].chars().next().map_or(0, char::len_utf8);
+                out.push_str(&s[i..i + 1 + ch_len]);
+                i += 1 + ch_len;
+                continue;
+            }
+            let mut wend = i + 1;
+            while wend < n && bytes[wend].is_ascii_alphabetic() {
+                wend += 1;
+            }
+            let cmd = &s[i..wend];
+            match cmd {
+                "\\begin" => {
+                    if let Some((env, next_i)) = parse_env_arg(wend) {
+                        out.push_str(&s[i..next_i]);
+                        stack.push(Open::Env(env));
+                        i = next_i;
+                        continue;
+                    }
+                    out.push_str(cmd);
+                    i = wend;
+                }
+                "\\end" => {
+                    if let Some((env, next_i)) = parse_env_arg(wend) {
+                        if let Some(pos) = stack
+                            .iter()
+                            .rposition(|o| matches!(o, Open::Env(e) if e == &env))
+                        {
+                            while stack.len() > pos + 1 {
+                                match stack.pop().unwrap() {
+                                    Open::Brace => out.push('}'),
+                                    Open::Left => out.push_str("\\right."),
+                                    Open::Env(inner) => {
+                                        out.push_str("\\end{");
+                                        out.push_str(&inner);
+                                        out.push('}');
+                                    }
+                                }
+                            }
+                            stack.pop();
+                            out.push_str(&s[i..next_i]);
+                        }
+                        i = next_i;
+                        continue;
+                    }
+                    out.push_str(cmd);
+                    i = wend;
+                }
+                "\\left" => {
+                    // 后面必须是定界符（如 `(`, `[`, `\{`, `.`）；若被截断在末尾则补 `.`
+                    out.push_str("\\left");
+                    i = wend;
+                    let mut peek = i;
+                    while peek < n && bytes[peek] == b' ' {
+                        peek += 1;
+                    }
+                    if peek >= n {
+                        out.push('.');
+                    }
+                    stack.push(Open::Left);
+                }
+                "\\right" => {
+                    // 仅在当前环境内查找未闭合的 `\left`
+                    let mut found = None;
+                    for idx in (0..stack.len()).rev() {
+                        match &stack[idx] {
+                            Open::Left => {
+                                found = Some(idx);
+                                break;
+                            }
+                            Open::Env(_) => break,
+                            Open::Brace => {}
+                        }
+                    }
+                    if let Some(pos) = found {
+                        while stack.len() > pos + 1 {
+                            if let Some(Open::Brace) = stack.pop() {
+                                out.push('}');
+                            }
+                        }
+                        stack.pop();
+                        out.push_str("\\right");
+                        i = wend;
+                        let mut peek = i;
+                        while peek < n && bytes[peek] == b' ' {
+                            peek += 1;
+                        }
+                        if peek >= n {
+                            out.push('.');
+                        }
+                    } else {
+                        // 孤立 `\right`：若是 `\right.` 整段丢弃，否则仅丢 `\right` 保留定界符
+                        i = wend;
+                        if i < n && bytes[i] == b'.' {
+                            i += 1;
+                        }
+                    }
+                }
+                _ => {
+                    out.push_str(cmd);
+                    i = wend;
+                }
+            }
+        } else if b == b'&' && stack.iter().any(|o| matches!(o, Open::Env(_))) {
+            // 表格/对齐环境内 `&` 分列：先闭合当前单元格内未闭合的 `{}` 与 `\left`
+            while let Some(top) = stack.last() {
+                match top {
+                    Open::Brace => {
+                        stack.pop();
+                        out.push('}');
+                    }
+                    Open::Left => {
+                        stack.pop();
+                        out.push_str("\\right.");
+                    }
+                    Open::Env(_) => break,
+                }
+            }
+            out.push('&');
+            i += 1;
+        } else if b == b'{' {
+            stack.push(Open::Brace);
+            out.push('{');
+            i += 1;
+        } else if b == b'}' {
+            if matches!(stack.last(), Some(Open::Brace)) {
+                stack.pop();
+                out.push('}');
+            }
+            i += 1;
+        } else {
+            let ch_len = s[i..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&s[i..i + ch_len]);
+            i += ch_len;
+        }
+    }
+
+    while let Some(open) = stack.pop() {
+        match open {
+            Open::Brace => out.push('}'),
+            Open::Left => out.push_str("\\right."),
+            Open::Env(env) => {
+                out.push_str("\\end{");
+                out.push_str(&env);
+                out.push('}');
+            }
+        }
+    }
+    out
 }
 
 /// 折叠 3 次以上重复的 `\qquad` / `\quad` / `\ `，并裁剪公式末尾的纯空白命令。
@@ -71,6 +335,14 @@ fn collapse_spacing_runs(s: &str) -> String {
                 for _ in 0..count {
                     next.push_str(pat);
                 }
+            }
+            if pat.as_bytes().last().is_some_and(u8::is_ascii_alphabetic)
+                && after
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphabetic)
+            {
+                next.push(' ');
             }
             rest = after;
         }
@@ -318,6 +590,38 @@ mod tests {
         assert_eq!(
             render_safe(r"x=1\qquad\qquad\qquad\qquad + y\quad\quad\quad"),
             r"x=1\qquad+ y"
+        );
+        assert_eq!(
+            render_safe(r"x,\qquad\qquad\qquad R=f(a)"),
+            r"x,\qquad R=f(a)"
+        );
+    }
+
+    #[test]
+    fn pda_balances_truncated_latex_without_touching_valid() {
+        // 截断的环境、\left 和花括号按 LIFO 自动闭合
+        assert_eq!(
+            balance_latex_pda(r"\begin{aligned}x&=\left(\frac{a}{b"),
+            r"\begin{aligned}x&=\left(\frac{a}{b}\right.\end{aligned}"
+        );
+        // 转义 \{ \} 和 \leftarrow / \rightarrow 不误判
+        assert_eq!(
+            balance_latex_pda(r"\{x\leftarrow y\rightarrow z\}"),
+            r"\{x\leftarrow y\rightarrow z\}"
+        );
+        // 多余 } 和孤立 \right / \end 丢弃
+        assert_eq!(balance_latex_pda(r"x+y}\right)\end{matrix}"), r"x+y)");
+        // 尾部孤立反斜杠清理
+        assert_eq!(balance_latex_pda(r"x+\"), r"x+");
+        // 数组/对齐环境单元格边界 `&` 与 `\\` 先闭合未配平的 `{` 与 `\left`
+        assert_eq!(
+            balance_latex_pda(r"\begin{array}{rl}{\frac{a}{b}&{c}\\{\left(d\end{array}"),
+            r"\begin{array}{rl}{\frac{a}{b}}&{c}\\{\left(d\right.}\end{array}"
+        );
+        // `\operatorname{v e r s}` 折叠残余空格
+        assert_eq!(
+            render_safe(r"\operatorname{v e r s}^{-1} + \operatorname*{a r g}"),
+            r"\operatorname{vers}^{-1} + \operatorname*{arg}"
         );
     }
 

@@ -152,9 +152,7 @@ fn depthwise_plane(xc: &[f32], wk: &[f32], g: Geom, dst: &mut [f32]) {
                 }
                 if sx == 1 {
                     let s = (lo as isize + off) as usize;
-                    for (o, &v) in orow[lo..hi].iter_mut().zip(&irow[s..s + hi - lo]) {
-                        *o += wv * v;
-                    }
+                    crate::hw::axpy_f32(&mut orow[lo..hi], &irow[s..s + hi - lo], wv);
                 } else {
                     for (ox, o) in orow.iter_mut().enumerate().take(hi).skip(lo) {
                         *o += wv * irow[((ox * sx) as isize + off) as usize];

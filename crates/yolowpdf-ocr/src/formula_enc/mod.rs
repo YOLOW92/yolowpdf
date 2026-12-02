@@ -17,12 +17,12 @@
 
 mod attention;
 mod neck;
-mod par;
 mod preprocess;
 mod vit;
 
 use std::path::Path;
 
+use yolowpdf_infer::exec::{Cpu, Exec};
 use yolowpdf_infer::{Conv2d, Tensor, Weights, ops};
 
 pub use preprocess::{SIZE, preprocess, preprocess_to};
@@ -200,7 +200,24 @@ impl Encoder {
 
     /// `x` 是 [`preprocess_to`] 的输出 `[3, H, W]`，返回解码器交叉注意力的 memory `[L, d_model]`。
     pub fn encode(&self, x: &Tensor) -> Result<Tensor, String> {
-        self.encode_traced(x, |_, _| {})
+        self.encode_on(&Cpu, x)
+    }
+
+    /// 在任意执行器（CPU 或显存 `BatchExec`）上运行整个 ViT + Neck + Projector，全程不回主机。
+    pub fn encode_on<E: Exec>(&self, e: &E, x: &E::T) -> Result<E::T, String> {
+        let (ih, iw) = (self.cfg.image_height, self.cfg.image_width);
+        let shape = e.shape(x);
+        if shape != [3, ih, iw] {
+            return Err(format!("input must be [3, {ih}, {iw}], got {shape:?}"));
+        }
+        let (gh, gw) = self.cfg.grid_hw();
+        let mut h = e.chw_to_seq(&e.conv(&self.patch, x));
+        e.add_const(&mut h, &self.pos);
+        for l in &self.layers {
+            h = l.forward_on(e, h, gh, gw);
+        }
+        let n = self.neck.forward_on(e, &h, gh, gw);
+        Ok(self.proj.forward_on(e, &n))
     }
 
     /// 同 [`encode`](Self::encode)，每一段的输出都交给 `trace(名字, 张量)` 看一眼（检查用）。

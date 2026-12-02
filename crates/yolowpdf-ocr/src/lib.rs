@@ -67,9 +67,7 @@ pub(crate) fn read_json(dir: &std::path::Path, name: &str) -> Result<serde_json:
     serde_json::from_slice(&s).map_err(|e| format!("{} is not valid JSON: {e}", p.display()))
 }
 
-/// 读模型目录下的 model.safetensors。
+/// 读模型目录下的 model.safetensors（流式按需读取，加载阶段不整份拉进内存）。
 pub(crate) fn read_weights(dir: &std::path::Path) -> Result<yolowpdf_infer::Weights, String> {
-    let p = dir.join("model.safetensors");
-    let b = std::fs::read(&p).map_err(|e| format!("reading {}: {e}", p.display()))?;
-    yolowpdf_infer::Weights::from_bytes(&b)
+    yolowpdf_infer::Weights::from_file(&dir.join("model.safetensors"))
 }

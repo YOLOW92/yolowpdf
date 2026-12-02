@@ -8,12 +8,14 @@
 //! 切窗口前在右、下补 0（补在 LayerNorm 之后），补出来的 token 也参与注意力（作为键和值），
 //! 还原时裁掉。
 
-use yolowpdf_infer::{Activation, LayerNorm, Linear, Tensor, Weights, ops};
+use yolowpdf_infer::exec::{Cpu, Exec};
+use yolowpdf_infer::{Activation, LayerNorm, Linear, Tensor, Weights};
 
 use super::attention::Attention;
 
 /// 把 `[h·w, c]`（行优先的 h×w 网格）切成 `win×win` 的窗口，右、下补 0 到 `win` 的倍数。
 /// 返回 `[nh·nw·win², c]`（窗口按行优先排，窗口内也按行优先）和补边后的 (高, 宽)。
+#[cfg(test)]
 pub(crate) fn partition(
     x: &[f32],
     h: usize,
@@ -48,6 +50,7 @@ pub(crate) fn partition(
 }
 
 /// [`partition`] 的逆：窗口拼回 `ph × pw` 的网格，再裁成 `h × w`，返回 `[h·w, c]`。
+#[cfg(test)]
 pub(crate) fn unpartition(
     win_data: &[f32],
     (ph, pw): (usize, usize),
@@ -110,23 +113,25 @@ impl Layer {
 
     /// `x` 是 `[grid_h·grid_w, C]`（行优先的 grid_h×grid_w 网格），返回同形状。
     pub(crate) fn forward(&self, x: Tensor, grid_h: usize, grid_w: usize) -> Tensor {
-        let (n, c) = x.tc();
-        assert_eq!(n, grid_h * grid_w, "token 数与网格不符");
-        let normed = self.ln1.forward(&x);
+        self.forward_on(&Cpu, x, grid_h, grid_w)
+    }
+
+    pub(crate) fn forward_on<E: Exec>(&self, e: &E, x: E::T, grid_h: usize, grid_w: usize) -> E::T {
+        let shape = e.shape(&x);
+        assert_eq!(shape[0], grid_h * grid_w, "token 数与网格不符");
+        let normed = e.layer_norm(&self.ln1, &x);
         let attended = if self.window == 0 {
-            self.attn.forward(&normed)
+            self.attn.forward_on(e, &normed)
         } else {
-            let (wins, padded) = partition(&normed.data, grid_h, grid_w, c, self.window);
-            let t = Tensor::new(vec![wins.len() / c, c], wins);
-            let a = self.attn.forward(&t);
-            let back = unpartition(&a.data, padded, grid_h, grid_w, c, self.window);
-            Tensor::new(vec![n, c], back)
+            let (wins, ph, pw) = e.sam_window_partition(&normed, grid_h, grid_w, self.window);
+            let a = self.attn.forward_on(e, &wins);
+            e.sam_window_unpartition(&a, ph, pw, grid_h, grid_w, self.window)
         };
-        let x = ops::add(&x, &attended);
-        let mut hdn = self.lin1.forward(&self.ln2.forward(&x));
+        let x = e.add(&x, &attended);
+        let mut hdn = e.linear(&self.lin1, &e.layer_norm(&self.ln2, &x));
         // [协议] `hidden_act = "gelu"`：精确（erf）版
-        Activation::Gelu.apply_all(&mut hdn);
-        ops::add(&x, &self.lin2.forward(&hdn))
+        e.act(Activation::Gelu, &mut hdn);
+        e.add(&x, &e.linear(&self.lin2, &hdn))
     }
 }
 

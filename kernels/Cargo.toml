@@ -11,6 +11,13 @@ publish = false
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
+[features]
+default = []
+# Volta / Turing (sm_70 / sm_75, RTX 20): 启用 shfl.sync.bfly.b32 warp 级归约
+warp-shuffle = []
+# Ampere / Ada / Hopper / Blackwell (sm_80..sm_120, RTX 30/40/50 & A100/L4/H100/B200): 启用硬件 BF16 Tensor Core MMA
+tensor-core-bf16 = ["warp-shuffle"]
+
 [profile.release]
 opt-level = 3
 panic = "abort"

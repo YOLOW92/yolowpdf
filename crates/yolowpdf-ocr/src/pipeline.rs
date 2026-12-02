@@ -180,11 +180,13 @@ impl Engine {
 
     /// 同 [`Engine::run`]，另外报告这一页用的设备和退回、部分失败的情况，到 `deadline` 就尽快返回。
     /// 版面检测失败时退回没有公式的文字 OCR，个别公式失败时跳过（原因见 [`PageRun::partial_error`]）。
-    /// 版面和公式模型留在 CPU：B5 上经 [`Engine::with_gpu_ops`] 分流后更慢、分数更低，原因还没查明。
+    /// GPU 可用时，检测、识别、版面与公式四模型全程在显存中执行（OOM 时按单步自动退回 CPU）。
     pub fn run_until(&self, page: &Image, deadline: Option<Instant>) -> Result<PageRun, String> {
         let mut partial_error = None;
+        let gpu_now = self.gpu_active();
+        let worker = gpu_now.as_ref().map(|g| g.worker());
         let formulas = match &self.math {
-            Some(m) => m.formula_boxes(page).unwrap_or_else(|e| {
+            Some(m) => m.formula_boxes_on(worker, page).unwrap_or_else(|e| {
                 partial_error = Some(format!("layout detection failed: {e}"));
                 Vec::new()
             }),
@@ -196,7 +198,11 @@ impl Engine {
         let (mut lines, device, fallback) = self.run_text(page, &formulas, deadline)?;
         crate::script::drop_stray_east_asian(&mut lines);
         if let Some(m) = &self.math {
-            let (found, error) = recognize_formulas(&formulas, deadline, |r| m.recognize(page, r));
+            let gpu_math = self.gpu_active();
+            let math_worker = gpu_math.as_ref().map(|g| g.worker());
+            let (found, error) = recognize_formulas(&formulas, deadline, |r| {
+                m.recognize_on(math_worker, page, r)
+            });
             lines.extend(found);
             partial_error = partial_error.or(error);
         }

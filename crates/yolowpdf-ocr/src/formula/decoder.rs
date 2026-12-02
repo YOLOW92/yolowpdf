@@ -10,7 +10,9 @@
 use std::path::Path;
 
 use serde_json::Value;
-use yolowpdf_infer::{Activation, LayerNorm, Linear, Tensor, Weights, ops};
+use yolowpdf_gpu::{BatchExec, DevTensor};
+use yolowpdf_infer::exec::Exec;
+use yolowpdf_infer::{Activation, LayerNorm, Linear, RawTensor, Tensor, WeightData, Weights, ops};
 
 use super::attention::Attention;
 
@@ -80,6 +82,30 @@ impl MtpHead {
         Activation::Gelu.apply_all(&mut h);
         self.norm.forward(&ops::add(hidden, &h))
     }
+
+    fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        hidden: &DevTensor<'c, 'g>,
+    ) -> DevTensor<'c, 'g> {
+        let mut h = e.linear(&self.proj, hidden);
+        e.act(Activation::Gelu, &mut h);
+        e.layer_norm(&self.norm, &e.add(hidden, &h))
+    }
+}
+
+/// GPU 显存驻留的一层缓存（预分配 `[max_len, D]` 自注意力 KV + 一次算好的交叉 KV）。
+struct GpuLayerCache<'c, 'g> {
+    k: DevTensor<'c, 'g>,
+    v: DevTensor<'c, 'g>,
+    cross_k: DevTensor<'c, 'g>,
+    cross_v: DevTensor<'c, 'g>,
+}
+
+struct GpuCache<'c, 'g> {
+    layers: Vec<GpuLayerCache<'c, 'g>>,
+    len: usize,
+    memory_len: usize,
 }
 
 impl Layer {
@@ -114,14 +140,44 @@ impl Layer {
         self.act.apply_all(&mut h);
         ops::add(&x, &self.fc2.forward(&h))
     }
+
+    fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        x: DevTensor<'c, 'g>,
+        c: &mut GpuLayerCache<'c, 'g>,
+        past: usize,
+        memory_len: usize,
+    ) -> DevTensor<'c, 'g> {
+        let n = e.layer_norm(&self.self_ln, &x);
+        let kn = e.linear(&self.self_attn.k, &n);
+        let vn = e.linear(&self.self_attn.v, &n);
+        let t = e.shape(&kn)[0];
+        e.kv_append_dev(&kn, &vn, &mut c.k, &mut c.v, past);
+        drop((kn, vn));
+        let a = self
+            .self_attn
+            .attend_gpu(e, &n, &c.k, &c.v, past + t, past, true);
+        let x = e.add(&x, &a);
+
+        let n = e.layer_norm(&self.cross_ln, &x);
+        let a = self
+            .cross_attn
+            .attend_gpu(e, &n, &c.cross_k, &c.cross_v, memory_len, 0, false);
+        let x = e.add(&x, &a);
+
+        let mut h = e.linear(&self.fc1, &e.layer_norm(&self.final_ln, &x));
+        e.act(self.act, &mut h);
+        e.add(&x, &e.linear(&self.fc2, &h))
+    }
 }
 
 /// 载入好的解码器。
 pub struct Decoder {
-    /// `[词表, D]`
-    embed_tokens: Tensor,
-    /// `[最大位置 + 2, D]`
-    embed_positions: Tensor,
+    /// `[词表, D]`（原生 BF16 / F32，避免加载期展开）
+    embed_tokens: RawTensor,
+    /// `[最大位置 + 2, D]`（原生 BF16 / F32）
+    embed_positions: RawTensor,
     embed_scale: f32,
     layernorm_embedding: LayerNorm,
     layers: Vec<Layer>,
@@ -141,6 +197,35 @@ fn cfg_usize(c: &Value, key: &str) -> Result<usize, String> {
         .as_u64()
         .map(|v| v as usize)
         .ok_or_else(|| format!("the config has no {key}"))
+}
+
+/// 在线后缀周期检测（抗自回归退化重复循环）：返回 `Some((period, repeats))` 时可安全截断
+/// `(repeats - 1) * period` 个重复 token，保留 1 份完整片段。
+pub(crate) fn detect_repeat_loop(tokens: &[u32]) -> Option<(usize, usize)> {
+    let n = tokens.len();
+    if n < 12 {
+        return None;
+    }
+    let max_p = 48.min(n / 3);
+    for p in 1..=max_p {
+        let min_rep = match p {
+            1 => 12,
+            2..=6 => 6,
+            _ => 3,
+        };
+        if n < p * min_rep {
+            continue;
+        }
+        let pat = &tokens[n - p..n];
+        let mut reps = 1usize;
+        while n >= (reps + 1) * p && &tokens[n - (reps + 1) * p..n - reps * p] == pat {
+            reps += 1;
+        }
+        if reps >= min_rep {
+            return Some((p, reps));
+        }
+    }
+    None
 }
 
 impl Decoder {
@@ -171,8 +256,8 @@ impl Decoder {
         let layers = (0..cfg_usize(text, "decoder_layers")?)
             .map(|i| Layer::load(w, &format!("{PREFIX}.layers.{i}"), heads, act))
             .collect::<Result<Vec<_>, _>>()?;
-        let embed_tokens = w.get(&format!("{PREFIX}.embed_tokens.weight"))?.clone();
-        let embed_positions = w.get(&format!("{PREFIX}.embed_positions.weight"))?.clone();
+        let embed_tokens = w.load_raw(&format!("{PREFIX}.embed_tokens.weight"))?;
+        let embed_positions = w.load_raw(&format!("{PREFIX}.embed_positions.weight"))?;
         if embed_tokens.tc().1 != d_model || embed_positions.tc().1 != d_model {
             return Err(format!(
                 "token or position embedding size does not match d_model {d_model}"
@@ -224,29 +309,44 @@ impl Decoder {
         self.mtp_heads.len()
     }
 
-    /// 贪心生成。`memory` 是编码器输出 `[L, d_model]`（参考实现的 `encoder_hidden_states`）。
-    ///
-    /// 有 MTP 投机头时自动走无损自投机解码（输出与逐 token 贪心逐位一致）；无投机头时逐 token 解码。
-    /// `max_len` 的含义同 `generate(max_length=…)`：序列总长的上限，含起始 token；序列长到
-    /// `max_len − 1` 时下一个 token 强制为 `forced_eos_token_id`
-    /// （`ForcedEOSTokenLogitsProcessor`）。超过位置向量表的长度时取表长。
-    ///
-    /// 返回生成的 token，不含起始 token 和结尾的 eos。
+    /// 贪心生成（严格无截断，用于精确数学对照与单元测试）。
     pub fn generate(&self, memory: &Tensor, max_len: usize) -> Result<Vec<u32>, String> {
+        self.generate_inner(memory, max_len, false)
+    }
+
+    /// 带在线后缀周期防退化循环保护的贪心生成（生产公式识别使用，防止复杂公式陷入 1024-token 死循环）。
+    pub fn generate_guarded(&self, memory: &Tensor, max_len: usize) -> Result<Vec<u32>, String> {
+        self.generate_inner(memory, max_len, true)
+    }
+
+    fn generate_inner(
+        &self,
+        memory: &Tensor,
+        max_len: usize,
+        guard_loop: bool,
+    ) -> Result<Vec<u32>, String> {
         if self.mtp_heads.is_empty() {
-            self.generate_greedy(memory, max_len)
+            self.generate_greedy_inner(memory, max_len, guard_loop)
         } else {
-            self.generate_speculative(memory, max_len)
+            self.generate_speculative_inner(memory, max_len, guard_loop)
         }
     }
 
     /// 标准逐 token 贪心生成。
     pub fn generate_greedy(&self, memory: &Tensor, max_len: usize) -> Result<Vec<u32>, String> {
+        self.generate_greedy_inner(memory, max_len, false)
+    }
+
+    fn generate_greedy_inner(
+        &self,
+        memory: &Tensor,
+        max_len: usize,
+        guard_loop: bool,
+    ) -> Result<Vec<u32>, String> {
         let max_len = max_len.min(self.max_positions());
         let mut cache = self.new_cache(memory)?;
         let mut last = self.start;
         let mut out = Vec::new();
-        // 序列长度 = 起始 token + 已生成的
         for len in 1..max_len {
             let hidden = self.forward(&[last], &mut cache)?;
             let next = match self.forced_eos {
@@ -257,6 +357,10 @@ impl Decoder {
                 break;
             }
             out.push(next);
+            if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                out.truncate(out.len() - (r - 1) * p);
+                break;
+            }
             last = next;
         }
         Ok(out)
@@ -268,6 +372,15 @@ impl Decoder {
         &self,
         memory: &Tensor,
         max_len: usize,
+    ) -> Result<Vec<u32>, String> {
+        self.generate_speculative_inner(memory, max_len, false)
+    }
+
+    fn generate_speculative_inner(
+        &self,
+        memory: &Tensor,
+        max_len: usize,
+        guard_loop: bool,
     ) -> Result<Vec<u32>, String> {
         let max_len = max_len.min(self.max_positions());
         let mut cache = self.new_cache(memory)?;
@@ -322,11 +435,19 @@ impl Decoder {
                         return Ok(out);
                     }
                     out.push(true_tok);
+                    if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                        out.truncate(out.len() - (r - 1) * p);
+                        return Ok(out);
+                    }
                 } else {
                     if true_tok == self.eos {
                         return Ok(out);
                     }
                     out.push(true_tok);
+                    if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                        out.truncate(out.len() - (r - 1) * p);
+                        return Ok(out);
+                    }
                     nxt = true_tok;
                     last_h = Tensor::new(vec![1, d], hidden.data[(j - 1) * d..j * d].to_vec());
                     cache.truncate(past_before + j, d);
@@ -347,11 +468,229 @@ impl Decoder {
                     return Ok(out);
                 }
                 out.push(bonus);
+                if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                    out.truncate(out.len() - (r - 1) * p);
+                    return Ok(out);
+                }
                 nxt = bonus;
                 last_h = Tensor::new(
                     vec![1, d],
                     hidden.data[last_idx * d..(last_idx + 1) * d].to_vec(),
                 );
+            }
+        }
+        Ok(out)
+    }
+
+    /// 全程显存驻留解码（无循环截断，用于 GPU vs CPU 精确对照测试）。
+    pub fn generate_on_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        memory: &DevTensor<'c, 'g>,
+        max_len: usize,
+    ) -> Result<Vec<u32>, String> {
+        self.generate_on_gpu_inner(e, memory, max_len, false)
+    }
+
+    /// 全程显存驻留解码（带在线后缀周期防退化循环保护）：每步 MTP-4 仅回传 `<= 5` 个 `u32`（`<= 20 B`）。
+    pub fn generate_guarded_on_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        memory: &DevTensor<'c, 'g>,
+        max_len: usize,
+    ) -> Result<Vec<u32>, String> {
+        self.generate_on_gpu_inner(e, memory, max_len, true)
+    }
+
+    fn new_gpu_cache<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        memory: &DevTensor<'c, 'g>,
+        max_len: usize,
+    ) -> Result<GpuCache<'c, 'g>, String> {
+        let mshape = e.shape(memory);
+        if mshape.len() != 2 || mshape[1] != self.d_model || mshape[0] == 0 {
+            return Err(format!(
+                "memory must be [L, {}], got {:?}",
+                self.d_model, mshape
+            ));
+        }
+        let layers = self
+            .layers
+            .iter()
+            .map(|l| GpuLayerCache {
+                k: e.alloc_kv(max_len, self.d_model),
+                v: e.alloc_kv(max_len, self.d_model),
+                cross_k: e.linear(&l.cross_attn.k, memory),
+                cross_v: e.linear(&l.cross_attn.v, memory),
+            })
+            .collect();
+        Ok(GpuCache {
+            layers,
+            len: 0,
+            memory_len: mshape[0],
+        })
+    }
+
+    fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        ids: &[u32],
+        cache: &mut GpuCache<'c, 'g>,
+    ) -> Result<DevTensor<'c, 'g>, String> {
+        let vocab = self.embed_tokens.tc().0;
+        let past = cache.len;
+        if past + ids.len() > self.max_positions() {
+            return Err(format!(
+                "sequence length {} exceeds the position table of {}",
+                past + ids.len(),
+                self.max_positions()
+            ));
+        }
+        for &id in ids {
+            if id as usize >= vocab {
+                return Err(format!("token {id} is outside the vocabulary of {vocab}"));
+            }
+        }
+        let emb = e.embed_lookup_dev(
+            ids,
+            &self.embed_tokens,
+            &self.embed_positions,
+            self.embed_scale,
+            past + POSITION_OFFSET,
+        );
+        let mut x = e.layer_norm(&self.layernorm_embedding, &emb);
+        drop(emb);
+        for (layer, c) in self.layers.iter().zip(&mut cache.layers) {
+            x = layer.forward_gpu(e, x, c, past, cache.memory_len);
+        }
+        cache.len += ids.len();
+        Ok(e.layer_norm(&self.layer_norm, &x))
+    }
+
+    fn generate_on_gpu_inner<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        memory: &DevTensor<'c, 'g>,
+        max_len: usize,
+        guard_loop: bool,
+    ) -> Result<Vec<u32>, String> {
+        let max_len = max_len.min(self.max_positions());
+        let mut out = Vec::new();
+        if max_len <= 1 {
+            return Ok(out);
+        }
+        let mut cache = self.new_gpu_cache(e, memory, max_len)?;
+
+        if self.mtp_heads.is_empty() {
+            let mut last = self.start;
+            for len in 1..max_len {
+                let hidden = self.forward_gpu(e, &[last], &mut cache)?;
+                let next = match self.forced_eos {
+                    Some(f) if len + 1 == max_len => f,
+                    _ => {
+                        let logits = e.linear(&self.lm_head, &hidden);
+                        e.argmax_rows_dev(&logits)?[0]
+                    }
+                };
+                if next == self.eos {
+                    break;
+                }
+                out.push(next);
+                if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                    out.truncate(out.len() - (r - 1) * p);
+                    break;
+                }
+                last = next;
+            }
+            return Ok(out);
+        }
+
+        // MTP 显存驻留无损自投机解码
+        let h0 = self.forward_gpu(e, &[self.start], &mut cache)?;
+        let mut nxt = match self.forced_eos {
+            Some(f) if 2 == max_len => f,
+            _ => {
+                let logits = e.linear(&self.lm_head, &h0);
+                e.argmax_rows_dev(&logits)?[0]
+            }
+        };
+        if nxt == self.eos {
+            return Ok(out);
+        }
+        out.push(nxt);
+        let mut last_h = h0;
+
+        while 1 + out.len() < max_len {
+            let cur_len = 1 + out.len();
+            let max_draft = (max_len - cur_len).min(1 + self.mtp_heads.len());
+            let mut draft = Vec::with_capacity(max_draft);
+            draft.push(nxt);
+            for head in self.mtp_heads.iter().take(max_draft - 1) {
+                let mh = head.forward_gpu(e, &last_h);
+                let mlogits = e.linear(&self.lm_head, &mh);
+                let dtok = e.argmax_rows_dev(&mlogits)?[0];
+                draft.push(dtok);
+                if dtok == self.eos {
+                    break;
+                }
+            }
+
+            let past_before = cache.len;
+            let hidden = self.forward_gpu(e, &draft, &mut cache)?;
+            let all_logits = e.linear(&self.lm_head, &hidden);
+            let pred = e.argmax_rows_dev(&all_logits)?;
+
+            let mut matched_all = true;
+            for (j, &cand) in draft.iter().enumerate().skip(1) {
+                let seq_len = 1 + out.len();
+                let true_tok = match self.forced_eos {
+                    Some(f) if seq_len + 1 == max_len => f,
+                    _ => pred[j - 1],
+                };
+                if true_tok == cand {
+                    if true_tok == self.eos {
+                        return Ok(out);
+                    }
+                    out.push(true_tok);
+                    if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                        out.truncate(out.len() - (r - 1) * p);
+                        return Ok(out);
+                    }
+                } else {
+                    if true_tok == self.eos {
+                        return Ok(out);
+                    }
+                    out.push(true_tok);
+                    if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                        out.truncate(out.len() - (r - 1) * p);
+                        return Ok(out);
+                    }
+                    nxt = true_tok;
+                    last_h = e.slice_row(&hidden, j - 1);
+                    cache.len = past_before + j;
+                    matched_all = false;
+                    break;
+                }
+            }
+
+            if matched_all {
+                let seq_len = 1 + out.len();
+                let last_idx = draft.len() - 1;
+                let bonus = match self.forced_eos {
+                    Some(f) if seq_len + 1 == max_len => f,
+                    _ => pred[last_idx],
+                };
+                if bonus == self.eos {
+                    return Ok(out);
+                }
+                out.push(bonus);
+                if guard_loop && let Some((p, r)) = detect_repeat_loop(&out) {
+                    out.truncate(out.len() - (r - 1) * p);
+                    return Ok(out);
+                }
+                nxt = bonus;
+                last_h = e.slice_row(&hidden, last_idx);
             }
         }
         Ok(out)
@@ -398,16 +737,22 @@ impl Decoder {
                 self.max_positions()
             ));
         }
-        let mut x = Vec::with_capacity(ids.len() * d);
+        let mut x = vec![0.0f32; ids.len() * d];
+        let mut tok_buf = vec![0.0f32; d];
+        let mut pos_buf = vec![0.0f32; d];
         for (i, &id) in ids.iter().enumerate() {
             let id = id as usize;
             if id >= vocab {
                 return Err(format!("token {id} is outside the vocabulary of {vocab}"));
             }
-            let tok = &self.embed_tokens.data[id * d..(id + 1) * d];
-            let at = (past + i + POSITION_OFFSET) * d;
-            let pos = &self.embed_positions.data[at..at + d];
-            x.extend(tok.iter().zip(pos).map(|(t, p)| t * self.embed_scale + p));
+            let tok_off = id * d;
+            let pos_off = (past + i + POSITION_OFFSET) * d;
+            read_row(&self.embed_tokens.data, tok_off, &mut tok_buf);
+            read_row(&self.embed_positions.data, pos_off, &mut pos_buf);
+            let dst = &mut x[i * d..(i + 1) * d];
+            for j in 0..d {
+                dst[j] = tok_buf[j] * self.embed_scale + pos_buf[j];
+            }
         }
         let mut x = self
             .layernorm_embedding
@@ -428,6 +773,15 @@ impl Decoder {
             return Err("NaN or infinity in the logits".into());
         }
         Ok(y)
+    }
+}
+
+#[inline]
+fn read_row(w: &WeightData, off: usize, dst: &mut [f32]) {
+    let n = dst.len();
+    match w {
+        WeightData::F32(v) => dst.copy_from_slice(&v[off..off + n]),
+        WeightData::Bf16(v) => yolowpdf_infer::hw::bf16_to_f32_slice(&v[off..off + n], dst),
     }
 }
 

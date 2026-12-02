@@ -11,9 +11,12 @@
 //! 相对位置项用的是未乘 scale 的 q。输入是 G 组（窗口）各 s×s 个 token 叠在一起的 `[G·s·s, C]`，
 //! 每组单独做注意力；全局注意力就是 G = 1、s = 48。
 
-use yolowpdf_infer::{Linear, Tensor, Weights, ops};
-
-use super::par;
+#[cfg(test)]
+use yolowpdf_infer::Tensor;
+#[cfg(test)]
+use yolowpdf_infer::exec::Cpu;
+use yolowpdf_infer::exec::Exec;
+use yolowpdf_infer::{Linear, Weights};
 
 /// [协议] qkv 线性层一次出 q、k、v 三份，输出维是 3·C
 const QKV_PARTS: usize = 3;
@@ -81,8 +84,8 @@ impl Attention {
     ) -> Result<Self, String> {
         let qkv = Linear::load(w, &format!("{p}.qkv"))?;
         let proj = Linear::load(w, &format!("{p}.proj"))?;
-        let c = proj.weight_t.shape[1];
-        if !c.is_multiple_of(heads) || qkv.weight_t.shape[1] != QKV_PARTS * c {
+        let c = proj.out_features();
+        if !c.is_multiple_of(heads) || qkv.out_features() != QKV_PARTS * c {
             return Err(format!(
                 "{p}: {c} channels do not match {heads} heads or the qkv shape"
             ));
@@ -107,99 +110,29 @@ impl Attention {
     }
 
     /// `x` 是 `[G·side_h·side_w, C]`（G 组叠在一起），返回同形状。
+    #[cfg(test)]
     pub(crate) fn forward(&self, x: &Tensor) -> Tensor {
-        let (n, c) = x.tc();
-        let t = self.side_h * self.side_w;
-        assert_eq!(n % t, 0, "token 数 {n} 不是 {t} 的倍数");
-        let groups = n / t;
-        let hd = c / self.heads;
-        let qkv = self.qkv.forward(x);
-        let mut out = vec![0f32; n * c];
-        let mut put = |g: usize, h: usize, o: &[f32]| {
-            for (i, row) in o.chunks_exact(hd).enumerate() {
-                let at = (g * t + i) * c + h * hd;
-                out[at..at + hd].copy_from_slice(row);
-            }
-        };
-        if groups > 1 {
-            // 窗口注意力：每个 (组, 头) 是一个小任务（196 个 token），任务间并行，任务内单线程
-            let res = par::map(groups * self.heads, |i| {
-                self.head(&qkv.data, c, i / self.heads, i % self.heads, false)
-            });
-            for (i, o) in res.iter().enumerate() {
-                put(i / self.heads, i % self.heads, o);
-            }
-        } else {
-            // 全局注意力：逐头做，矩阵乘和 softmax 各自多线程
-            for h in 0..self.heads {
-                let o = self.head(&qkv.data, c, 0, h, true);
-                put(0, h, &o);
-            }
-        }
-        self.proj.forward(&Tensor::new(vec![n, c], out))
+        self.forward_on(&Cpu, x)
     }
 
-    /// 第 `g` 组第 `h` 头的注意力输出 `[t, hd]`。`parallel` 时 softmax 按行多线程。
-    fn head(&self, qkv: &[f32], c: usize, g: usize, h: usize, parallel: bool) -> Vec<f32> {
-        let (sh, sw) = (self.side_h, self.side_w);
-        let t = sh * sw;
-        let hd = c / self.heads;
-        // [协议] scale = head_dim^−0.5
-        let scale = (hd as f32).powf(-0.5);
-        let take = |part: usize| -> Vec<f32> {
-            let mut d = Vec::with_capacity(t * hd);
-            let per = QKV_PARTS * c;
-            for row in qkv[g * t * per..(g + 1) * t * per].chunks_exact(per) {
-                let at = part * c + h * hd;
-                d.extend_from_slice(&row[at..at + hd]);
-            }
-            d
-        };
-        let q = take(0);
-        let qs = Tensor::new(vec![t, hd], q.iter().map(|v| v * scale).collect());
-        let kt = ops::transpose(&Tensor::new(vec![t, hd], take(1)));
-        let v = Tensor::new(vec![t, hd], take(2));
-        let mut a = ops::matmul(&qs, &kt); // [t, t]
-        let row_fn = |i: usize, row: &mut [f32]| {
-            let qi = &q[i * hd..(i + 1) * hd];
-            let (y, x) = (i / sw, i % sw);
-            let dot = |r: &[f32]| qi.iter().zip(r).map(|(a, b)| a * b).sum::<f32>();
-            let rh: Vec<f32> = (0..sh)
-                .map(|kh| dot(&self.rel_h[(y * sh + kh) * hd..(y * sh + kh + 1) * hd]))
-                .collect();
-            let rw: Vec<f32> = (0..sw)
-                .map(|kw| dot(&self.rel_w[(x * sw + kw) * hd..(x * sw + kw + 1) * hd]))
-                .collect();
-            for (kh, seg) in row.chunks_exact_mut(sw).enumerate() {
-                for (v, r) in seg.iter_mut().zip(&rw) {
-                    *v += rh[kh] + r;
-                }
-            }
-            softmax(row);
-        };
-        if parallel {
-            par::chunks_mut(&mut a.data, t, row_fn);
-        } else {
-            for (i, row) in a.data.chunks_exact_mut(t).enumerate() {
-                row_fn(i, row);
-            }
-        }
-        ops::matmul(&a, &v).data
+    pub(crate) fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
+        let qkv = e.linear(&self.qkv, x);
+        let out = e.sam_attention(
+            &qkv,
+            self.heads,
+            self.side_h,
+            self.side_w,
+            &self.rel_h,
+            &self.rel_w,
+        );
+        e.linear(&self.proj, &out)
     }
 }
 
-/// 一行就地 softmax。
+/// 一行就地 softmax（测试辅助）。
+#[cfg(test)]
 fn softmax(row: &mut [f32]) {
-    let m = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut sum = 0f32;
-    for v in row.iter_mut() {
-        *v = (*v - m).exp();
-        sum += *v;
-    }
-    let inv = 1.0 / sum;
-    for v in row.iter_mut() {
-        *v *= inv;
-    }
+    yolowpdf_infer::hw::softmax_row(row);
 }
 
 #[cfg(test)]
@@ -252,18 +185,19 @@ mod tests {
     }
 
     fn rand_linear(i: usize, o: usize, seed: &mut u32) -> Linear {
-        Linear {
-            weight_t: Tensor::new(vec![i, o], rand_vec(i * o, seed)),
-            bias: Some(rand_vec(o, seed)),
-        }
+        Linear::from_f32(
+            Tensor::new(vec![o, i], rand_vec(o * i, seed)),
+            Some(rand_vec(o, seed)),
+        )
     }
 
     /// 按定义逐元素算的线性层。
     fn naive_linear(l: &Linear, row: &[f32]) -> Vec<f32> {
-        let (i, o) = l.weight_t.tc();
+        let (o, i) = (l.out_features(), l.in_features());
+        let wf = l.weight.data.to_f32_vec();
         (0..o)
             .map(|j| {
-                let s: f32 = (0..i).map(|k| row[k] * l.weight_t.data[k * o + j]).sum();
+                let s: f32 = (0..i).map(|k| row[k] * wf[j * i + k]).sum();
                 s + l.bias.as_ref().map_or(0.0, |b| b[j])
             })
             .collect()

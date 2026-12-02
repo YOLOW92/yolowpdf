@@ -7,7 +7,7 @@ use yolowpdf_infer::{Activation, Conv2d, ConvTranspose2d, LayerNorm, Linear};
 
 use crate::buffer::Args;
 use crate::exec::{BatchExec, DevTensor};
-use crate::ops::ConvShape;
+use crate::ops::{BLOCK_ROW_128, BLOCK_ROW_256, ConvShape};
 
 /// 图像特征的 `[C, H, W]`。
 fn chw(x: &DevTensor<'_, '_>) -> (usize, usize, usize) {
@@ -247,6 +247,17 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
         self.d1(self.ctx.gpu.k.add2, total, args);
     }
 
+    fn add_const(&self, x: &mut Self::T, c: &[f32]) {
+        let per: usize = x.shape.iter().product();
+        assert_eq!(c.len(), per, "常量加的长度不符");
+        let w = self.weight(c);
+        for z in 0..self.n {
+            let p = x.ptr() + bytes_of(z * per);
+            let args = Args::default().raw_ptr(p).raw_ptr(w).raw_ptr(p).u32(per);
+            self.d1(self.ctx.gpu.k.add2, per, args);
+        }
+    }
+
     fn pad_right_bottom(&self, x: &Self::T, right: usize, bottom: usize) -> Self::T {
         let (c, h, w) = chw(x);
         let (nh, nw) = (h + bottom, w + right);
@@ -399,6 +410,29 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
         out
     }
 
+    fn resize_bilinear(&self, x: &Self::T, oh: usize, ow: usize) -> Self::T {
+        let (c, h, w) = chw(x);
+        if (h, w) == (oh, ow) {
+            return self.clone_dev(x);
+        }
+        let out = self.new_tensor(
+            vec![c, oh, ow],
+            map_widths(&x.widths, |v| (v * ow).div_ceil(w)),
+        );
+        let total = self.elems(&out.shape);
+        let args = Args::default()
+            .raw_ptr(x.ptr())
+            .raw_ptr(out.ptr())
+            .u32(self.n * c)
+            .u32(h)
+            .u32(w)
+            .u32(oh)
+            .u32(ow);
+        self.d1(self.ctx.gpu.k.resize_bilinear, total, args);
+        self.mask(&out);
+        out
+    }
+
     fn chw_to_seq(&self, x: &Self::T) -> Self::T {
         let (c, h, w) = chw(x);
         assert!(
@@ -418,33 +452,39 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
         out
     }
 
+    fn seq_to_chw(&self, x: &Self::T, h: usize, w: usize) -> Self::T {
+        let (hw, c) = tc(x);
+        assert_eq!(hw, h * w, "seq_to_chw 长度与 h*w 不符");
+        let out = self.new_tensor(vec![c, h, w], Rc::new(vec![w as u32; self.n]));
+        let total = self.elems(&out.shape);
+        let args = Args::default()
+            .raw_ptr(x.ptr())
+            .raw_ptr(out.ptr())
+            .u32(c)
+            .u32(hw)
+            .u32(total);
+        self.d1(self.ctx.gpu.k.seq_to_chw, total, args);
+        out
+    }
+
     fn linear(&self, l: &Linear, x: &Self::T) -> Self::T {
         let (t, k) = tc(x);
-        let (kb, o) = (l.weight_t.shape[0], l.weight_t.shape[1]);
+        let (o, kb) = (l.out_features(), l.in_features());
         assert_eq!(k, kb, "矩阵乘的内维不同");
         let out = self.new_tensor(vec![t, o], x.widths.clone());
-        let wt = self.weight(&l.weight_t.data);
+        let (wt, is_bf16) = self.weight_raw(&l.weight);
         let bias = l.bias.as_deref().map(|b| self.weight(b));
         if self.live() {
-            self.check(self.ctx.gpu.sgemm_raw(
+            self.check(self.ctx.gpu.linear_nt_raw(
                 x.ptr(),
                 wt,
+                is_bf16,
+                bias,
                 out.ptr(),
                 (t, o, k),
                 self.n,
-                (t * k, 0, t * o),
+                (t * k, t * o),
             ));
-        }
-        if let Some(b) = bias {
-            // add_bias 按 (i / hw) % wrap 取偏置：hw = 1、wrap = o 就是按列加
-            let total = self.elems(&out.shape);
-            let args = Args::default()
-                .raw_ptr(out.ptr())
-                .raw_ptr(b)
-                .u32(1)
-                .u32(o)
-                .u32(total);
-            self.d1(self.ctx.gpu.k.add_bias, total, args);
         }
         out
     }
@@ -462,7 +502,7 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
             .f32(l.eps)
             .u32(c)
             .u32(rows);
-        self.d1(self.ctx.gpu.k.layer_norm, rows, args);
+        self.row_blk(self.ctx.gpu.k.layer_norm, rows, BLOCK_ROW_128, args);
         out
     }
 
@@ -507,7 +547,7 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
             .u32(t)
             .u32(heads)
             .u32(rows);
-        self.d1(k.attn_softmax, rows, args);
+        self.row_blk(k.attn_softmax, rows, BLOCK_ROW_128, args);
         let o = self.new_tensor(vec![heads, t, hd], none());
         if self.live() {
             self.check(self.ctx.gpu.sgemm_raw(
@@ -533,6 +573,233 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
         out
     }
 
+    fn attention_qkv(
+        &self,
+        q_in: &Self::T,
+        k_in: &Self::T,
+        v_in: &Self::T,
+        heads: usize,
+    ) -> Self::T {
+        let (t, c) = tc(q_in);
+        assert_eq!(q_in.shape, k_in.shape, "Q/K 形状不符");
+        assert_eq!(q_in.shape, v_in.shape, "Q/V 形状不符");
+        let hd = c / heads;
+        let nh = self.n * heads;
+        let k = &self.ctx.gpu.k;
+        let none = || Rc::new(Vec::new());
+        let q = self.new_tensor(vec![heads, t, hd], none());
+        let kt = self.new_tensor(vec![heads, hd, t], none());
+        let v = self.new_tensor(vec![heads, t, hd], none());
+        let total = nh * t * hd;
+        let args = Args::default()
+            .raw_ptr(q_in.ptr())
+            .raw_ptr(k_in.ptr())
+            .raw_ptr(v_in.ptr())
+            .raw_ptr(q.ptr())
+            .raw_ptr(kt.ptr())
+            .raw_ptr(v.ptr())
+            .u32(t)
+            .u32(heads)
+            .u32(hd)
+            .u32(total);
+        self.d1(k.attn_qkv_split, total, args);
+        let a = self.new_tensor(vec![heads, t, t], none());
+        if self.live() {
+            self.check(self.ctx.gpu.sgemm_raw(
+                q.ptr(),
+                kt.ptr(),
+                a.ptr(),
+                (t, t, hd),
+                nh,
+                (t * hd, hd * t, t * t),
+            ));
+        }
+        drop((q, kt));
+        let rows = nh * t;
+        let lens = if q_in.widths.iter().all(|&w| w as usize == t) {
+            0
+        } else {
+            self.widths_ptr(&q_in.widths)
+        };
+        let args = Args::default()
+            .raw_ptr(a.ptr())
+            .raw_ptr(lens)
+            .f32(attention_scale(hd))
+            .u32(t)
+            .u32(heads)
+            .u32(rows);
+        self.row_blk(k.attn_softmax, rows, BLOCK_ROW_128, args);
+        let o = self.new_tensor(vec![heads, t, hd], none());
+        if self.live() {
+            self.check(self.ctx.gpu.sgemm_raw(
+                a.ptr(),
+                v.ptr(),
+                o.ptr(),
+                (t, hd, t),
+                nh,
+                (t * t, t * hd, t * hd),
+            ));
+        }
+        drop((a, v));
+        let out = self.new_tensor(vec![t, c], q_in.widths.clone());
+        let total = self.elems(&out.shape);
+        let args = Args::default()
+            .raw_ptr(o.ptr())
+            .raw_ptr(out.ptr())
+            .u32(t)
+            .u32(heads)
+            .u32(hd)
+            .u32(total);
+        self.d1(k.attn_merge, total, args);
+        out
+    }
+
+    fn sam_window_partition(
+        &self,
+        x: &Self::T,
+        h: usize,
+        w: usize,
+        win: usize,
+    ) -> (Self::T, usize, usize) {
+        let (n, c) = tc(x);
+        assert_eq!(self.n, 1, "sam_window_partition 仅支持批大小 1");
+        assert_eq!(n, h * w, "token 数与 h*w 不符");
+        let (ph, pw) = (h.next_multiple_of(win), w.next_multiple_of(win));
+        let out = self.new_tensor(vec![ph * pw, c], Rc::new(vec![(ph * pw) as u32]));
+        let total = ph * pw * c;
+        let args = Args::default()
+            .raw_ptr(x.ptr())
+            .raw_ptr(out.ptr())
+            .u32(h)
+            .u32(w)
+            .u32(ph)
+            .u32(pw)
+            .u32(c)
+            .u32(win);
+        self.d1(self.ctx.gpu.k.sam_win_partition, total, args);
+        (out, ph, pw)
+    }
+
+    fn sam_window_unpartition(
+        &self,
+        x: &Self::T,
+        ph: usize,
+        pw: usize,
+        h: usize,
+        w: usize,
+        win: usize,
+    ) -> Self::T {
+        let (n, c) = tc(x);
+        assert_eq!(self.n, 1, "sam_window_unpartition 仅支持批大小 1");
+        assert_eq!(n, ph * pw, "token 数与 ph*pw 不符");
+        let out = self.new_tensor(vec![h * w, c], Rc::new(vec![(h * w) as u32]));
+        let total = h * w * c;
+        let args = Args::default()
+            .raw_ptr(x.ptr())
+            .raw_ptr(out.ptr())
+            .u32(h)
+            .u32(w)
+            .u32(pw)
+            .u32(c)
+            .u32(win);
+        self.d1(self.ctx.gpu.k.sam_win_unpartition, total, args);
+        out
+    }
+
+    fn sam_attention(
+        &self,
+        qkv: &Self::T,
+        heads: usize,
+        side_h: usize,
+        side_w: usize,
+        rel_h: &[f32],
+        rel_w: &[f32],
+    ) -> Self::T {
+        let (n, c3) = tc(qkv);
+        let c = c3 / 3;
+        let t = side_h * side_w;
+        assert_eq!(n % t, 0, "token 数 {n} 不是 {t} 的倍数");
+        let groups = n / t;
+        let hd = c / heads;
+        assert!(
+            side_h <= 128 && side_w <= 128 && hd <= 128,
+            "sam_rel_pos_softmax 要求 side_h/side_w/hd <= 128"
+        );
+        let total_groups = self.n * groups;
+        let gh = total_groups * heads;
+        let k = &self.ctx.gpu.k;
+        let none = || Rc::new(Vec::new());
+
+        let q = self.alloc(gh * t * hd, vec![gh, t, hd], none());
+        let kt = self.alloc(gh * hd * t, vec![gh, hd, t], none());
+        let v = self.alloc(gh * t * hd, vec![gh, t, hd], none());
+        let total = gh * t * hd;
+        let args = Args::default()
+            .raw_ptr(qkv.ptr())
+            .raw_ptr(q.ptr())
+            .raw_ptr(kt.ptr())
+            .raw_ptr(v.ptr())
+            .u32(t)
+            .u32(heads)
+            .u32(hd)
+            .u32(total);
+        self.d1(k.attn_split, total, args);
+
+        let a = self.alloc(gh * t * t, vec![gh, t, t], none());
+        if self.live() {
+            self.check(self.ctx.gpu.sgemm_raw(
+                q.ptr(),
+                kt.ptr(),
+                a.ptr(),
+                (t, t, hd),
+                gh,
+                (t * hd, hd * t, t * t),
+            ));
+        }
+        drop(kt);
+
+        let rh_ptr = self.weight(rel_h);
+        let rw_ptr = self.weight(rel_w);
+        let rows = gh * t;
+        let args = Args::default()
+            .raw_ptr(a.ptr())
+            .raw_ptr(q.ptr())
+            .raw_ptr(rh_ptr)
+            .raw_ptr(rw_ptr)
+            .f32(attention_scale(hd))
+            .u32(side_h)
+            .u32(side_w)
+            .u32(hd)
+            .u32(rows);
+        self.row_blk(k.sam_rel_pos_softmax, rows, BLOCK_ROW_128, args);
+        drop(q);
+
+        let o = self.alloc(gh * t * hd, vec![gh, t, hd], none());
+        if self.live() {
+            self.check(self.ctx.gpu.sgemm_raw(
+                a.ptr(),
+                v.ptr(),
+                o.ptr(),
+                (t, hd, t),
+                gh,
+                (t * t, t * hd, t * hd),
+            ));
+        }
+        drop((a, v));
+
+        let out = self.new_tensor(vec![n, c], qkv.widths.clone());
+        let total = total_groups * t * c;
+        let args = Args::default()
+            .raw_ptr(o.ptr())
+            .raw_ptr(out.ptr())
+            .u32(t)
+            .u32(heads)
+            .u32(hd)
+            .u32(total);
+        self.d1(k.attn_merge, total, args);
+        out
+    }
+
     fn ctc_digest(&self, logits: &Self::T) -> Vec<Vec<(u32, f32)>> {
         let (t, n) = tc(logits);
         let rows = self.n * t;
@@ -542,7 +809,7 @@ impl<'c, 'g> Exec for BatchExec<'c, 'g> {
             .raw_ptr(out.ptr())
             .u32(n)
             .u32(rows);
-        self.d1(self.ctx.gpu.k.ctc_digest, rows, args);
+        self.row_blk(self.ctx.gpu.k.ctc_digest, rows, BLOCK_ROW_256, args);
         if !self.live() {
             return vec![Vec::new(); self.n];
         }

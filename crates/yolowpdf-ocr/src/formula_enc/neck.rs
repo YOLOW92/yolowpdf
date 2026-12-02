@@ -9,7 +9,8 @@
 //! 通道 LayerNorm（`data_format="channels_first"`）就是对每个位置的 C 个通道做 LayerNorm，
 //! 在 `[H·W, C]` 的序列上直接用普通 LayerNorm。
 
-use yolowpdf_infer::{Conv2d, LayerNorm, Linear, Tensor, Weights, ops};
+use yolowpdf_infer::exec::{Cpu, Exec};
+use yolowpdf_infer::{Conv2d, LayerNorm, Linear, RawTensor, Tensor, Weights};
 
 /// [协议] `PPFormulaNetLayerNorm` 的缺省 eps（颈部没有另给）
 const NECK_EPS: f32 = 1e-6;
@@ -25,15 +26,17 @@ pub(crate) struct Neck {
 
 impl Neck {
     pub(crate) fn load(w: &Weights, p: &str) -> Result<Neck, String> {
-        let k = w.get(&format!("{p}.conv1.weight"))?;
-        // [协议] 卷积权重是 [O, C, kh, kw] 四维
+        let k = w.load_raw(&format!("{p}.conv1.weight"))?;
+        // [协议] 卷积权重是 [O, C, kh, kw] 四维，1×1 卷积等价于 [O, C] 无偏置全连接（原生保留 BF16）
         if k.shape.len() != 4 || k.shape[2] != 1 || k.shape[3] != 1 {
             return Err(format!("{p}.conv1 is not a 1x1 convolution: {:?}", k.shape));
         }
-        let flat = Tensor::new(vec![k.shape[0], k.shape[1]], k.data.clone());
         Ok(Neck {
             conv1: Linear {
-                weight_t: ops::transpose(&flat),
+                weight: RawTensor {
+                    shape: vec![k.shape[0], k.shape[1]],
+                    data: k.data,
+                },
                 bias: None,
             },
             ln1: LayerNorm::load(w, &format!("{p}.layer_norm1"), NECK_EPS)?,
@@ -45,10 +48,20 @@ impl Neck {
 
     /// `[grid_h·grid_w, C]` → `[out_c, grid_h, grid_w]`。
     pub(crate) fn forward(&self, x: &Tensor, grid_h: usize, grid_w: usize) -> Tensor {
-        let s = self.ln1.forward(&self.conv1.forward(x));
-        let y = self.conv2.forward(&ops::seq_to_chw(&s, grid_h, grid_w));
-        let s = self.ln2.forward(&ops::chw_to_seq(&y));
-        ops::seq_to_chw(&s, grid_h, grid_w)
+        self.forward_on(&Cpu, x, grid_h, grid_w)
+    }
+
+    pub(crate) fn forward_on<E: Exec>(
+        &self,
+        e: &E,
+        x: &E::T,
+        grid_h: usize,
+        grid_w: usize,
+    ) -> E::T {
+        let s = e.layer_norm(&self.ln1, &e.linear(&self.conv1, x));
+        let y = e.conv(&self.conv2, &e.seq_to_chw(&s, grid_h, grid_w));
+        let s = e.layer_norm(&self.ln2, &e.chw_to_seq(&y));
+        e.seq_to_chw(&s, grid_h, grid_w)
     }
 }
 
@@ -80,8 +93,12 @@ impl Projector {
 
     /// `[256, H, W]` → `[(H/4)·(W/4), 512]`（行优先展平）。
     pub(crate) fn forward(&self, x: &Tensor) -> Tensor {
-        let y = self.conv2.forward(&self.conv1.forward(x));
-        let s = ops::chw_to_seq(&y);
-        self.lin2.forward(&self.lin1.forward(&s))
+        self.forward_on(&Cpu, x)
+    }
+
+    pub(crate) fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
+        let y = e.conv(&self.conv2, &e.conv(&self.conv1, x));
+        let s = e.chw_to_seq(&y);
+        e.linear(&self.lin2, &e.linear(&self.lin1, &s))
     }
 }

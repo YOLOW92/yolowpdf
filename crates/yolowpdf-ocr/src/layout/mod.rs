@@ -19,6 +19,8 @@ pub(crate) mod query;
 
 use std::path::Path;
 
+use yolowpdf_gpu::{Ctx, Owner};
+
 use crate::Image;
 
 /// 一个版面区域，坐标是原图像素。
@@ -87,7 +89,20 @@ impl Layout {
 
     /// 检测整页图的版面区域，按预测的阅读顺序返回。
     pub fn detect(&self, img: &Image) -> Result<Vec<Region>, String> {
-        let raw = self.raw(img)?;
+        self.finish_regions(self.raw(img)?, img)
+    }
+
+    /// 在显存中运行完整版面检测（HGNetV2 + HybridEncoder + Deformable DETR + GlobalPointer）。
+    pub fn detect_on_gpu(
+        &self,
+        ctx: &Ctx<'_>,
+        owner: Owner,
+        img: &Image,
+    ) -> Result<Vec<Region>, String> {
+        self.finish_regions(self.raw_on_gpu(ctx, owner, img)?, img)
+    }
+
+    fn finish_regions(&self, raw: decoder::Raw, img: &Image) -> Result<Vec<Region>, String> {
         let (q, classes) = raw.logits.tc();
         if classes != self.labels.len() {
             return Err(format!(
@@ -121,6 +136,33 @@ impl Layout {
 
     /// 网络的原始输出（后处理之前），用来和参考实现逐数对照。
     pub fn raw(&self, img: &Image) -> Result<decoder::Raw, String> {
+        self.check_image(img)?;
+        let x = self.pre.run(img);
+        let feats = self.backbone.forward(&x);
+        let enc = self.encoder.forward(&feats);
+        drop(feats);
+        Ok(self.decoder.forward(&enc.feats, &enc.mask_feat))
+    }
+
+    /// 显存驻留版原始输出（用于 GPU 推理与 CPU 对照测试）。
+    pub fn raw_on_gpu(
+        &self,
+        ctx: &Ctx<'_>,
+        owner: Owner,
+        img: &Image,
+    ) -> Result<decoder::Raw, String> {
+        self.check_image(img)?;
+        let x = self.pre.run(img);
+        let e = ctx.exec(1, owner);
+        let dx = e.upload(&x);
+        let feats = self.backbone.forward_on(&e, &dx);
+        drop(dx);
+        let (enc_feats, mask_feat) = self.encoder.forward_on(&e, &feats, |t| e.upload(&t));
+        drop(feats);
+        self.decoder.forward_gpu(&e, &enc_feats, mask_feat)
+    }
+
+    fn check_image(&self, img: &Image) -> Result<(), String> {
         if img.width == 0 || img.height == 0 {
             return Err("empty image".into());
         }
@@ -134,10 +176,6 @@ impl Layout {
         if img.data.len() != img.width * img.height * img.channels {
             return Err("image data length does not match its width and height".into());
         }
-        let x = self.pre.run(img);
-        let feats = self.backbone.forward(&x);
-        let enc = self.encoder.forward(&feats);
-        drop(feats);
-        Ok(self.decoder.forward(&enc.feats, &enc.mask_feat))
+        Ok(())
     }
 }

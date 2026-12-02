@@ -106,11 +106,6 @@ fn is_delim(b: u8) -> bool {
 }
 
 #[inline(always)]
-fn is_regular(b: u8) -> bool {
-    BYTE_CLASS[b as usize] == 0
-}
-
-#[inline(always)]
 fn hex_val(b: u8) -> Option<u8> {
     let v = HEX_LUT[b as usize];
     (v != 0xFF).then_some(v)
@@ -148,14 +143,7 @@ impl<'a> Lexer<'a> {
             if is_white(b) {
                 p += 1;
             } else if b == b'%' {
-                p += 1;
-                while p < len {
-                    let c = data[p];
-                    if c == b'\n' || c == b'\r' {
-                        break;
-                    }
-                    p += 1;
-                }
+                p = crate::hw::scan::find_eol(data, p + 1);
             } else {
                 break;
             }
@@ -166,12 +154,8 @@ impl<'a> Lexer<'a> {
     #[inline]
     fn regular(&mut self) -> &'a [u8] {
         let data = self.data;
-        let len = data.len();
         let start = self.pos;
-        let mut p = start;
-        while p < len && is_regular(data[p]) {
-            p += 1;
-        }
+        let p = crate::hw::scan::find_non_regular(data, start);
         self.pos = p;
         &data[start..p]
     }
@@ -182,17 +166,10 @@ impl<'a> Lexer<'a> {
         let data = self.data;
         let len = data.len();
         let start = self.pos;
-        let mut p = start;
-        while p < len {
-            let b = data[p];
-            if b == b')' {
-                self.pos = p + 1;
-                return Cow::Borrowed(&data[start..p]);
-            }
-            if b == b'\\' || b == b'(' {
-                break;
-            }
-            p += 1;
+        let p = crate::hw::scan::find_lit_special(data, start);
+        if p < len && data[p] == b')' {
+            self.pos = p + 1;
+            return Cow::Borrowed(&data[start..p]);
         }
         if p >= len {
             self.pos = len;
@@ -259,10 +236,7 @@ impl<'a> Lexer<'a> {
         let data = self.data;
         let len = data.len();
         let start = self.pos;
-        let mut end = start;
-        while end < len && data[end] != b'>' {
-            end += 1;
-        }
+        let end = crate::hw::scan::find_byte(data, start, b'>');
         let mut out = Vec::with_capacity((end - start).div_ceil(2));
         let mut hi: Option<u8> = None;
         let mut p = start;

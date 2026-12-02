@@ -19,8 +19,10 @@ mod conv;
 mod elementwise;
 mod gemm;
 mod math;
+mod reduce;
 mod seq;
 mod tensor;
+mod vision;
 
 use core::arch::nvptx::{_block_dim_x, _block_idx_x, _thread_idx_x, trap};
 

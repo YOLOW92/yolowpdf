@@ -13,6 +13,8 @@ pub(crate) type DevPtr = u64;
 
 // [协议] CUDA Driver API `CUresult` 枚举：CUDA_SUCCESS
 pub(crate) const CUDA_SUCCESS: CuResult = 0;
+// [协议] CUDA Driver API `CUdevice_attribute` 枚举：CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
+pub(crate) const ATTR_SM_COUNT: c_int = 16;
 // [协议] CUDA Driver API `CUdevice_attribute` 枚举：CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR
 pub(crate) const ATTR_CC_MAJOR: c_int = 75;
 // [协议] CUDA Driver API `CUdevice_attribute` 枚举：CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR

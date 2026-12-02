@@ -1,14 +1,14 @@
 [package]
-description = "NVIDIA GPU backend for yolowpdf-infer: SGEMM, convolution and activations as PTX kernels, loaded through the CUDA driver at run time."
+description = "Universal NVIDIA GPU backend (Pascal sm_61 through Blackwell sm_120) for yolowpdf-infer: multi-gen PTX kernels with native BF16 Tensor Core MMA loaded through the CUDA driver at run time."
 name = "yolowpdf-gpu"
-version = "0.1.0"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-yolowpdf-infer = { version = "0.1.0", path = "../yolowpdf-infer" }
+yolowpdf-infer = { version = "0.3.0", path = "../yolowpdf-infer" }
 
 [[test]]
 name = "it"

@@ -36,18 +36,29 @@ pub use pool::{OOM_TAG, is_oom};
 pub use worker::{SharedWorker, WaitError, Worker};
 
 use driver::{
-    ATTR_CC_MAJOR, ATTR_CC_MINOR, Driver, Handle, JIT_ERROR_LOG_BUFFER,
+    ATTR_CC_MAJOR, ATTR_CC_MINOR, ATTR_SM_COUNT, Driver, Handle, JIT_ERROR_LOG_BUFFER,
     JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
 };
 
-/// sm_70 原版 PTX（算力 ≥ 7.0）。末尾补 NUL：`cuModuleLoadData` 要 C 字符串。
+/// sm_80 原版 PTX（算力 ≥ 8.0：Ampere RTX 30 / Ada RTX 40 / Hopper / Blackwell RTX 50，含 BF16 Tensor Core 与 shfl.sync）。
+const PTX_SM80: &str = concat!(include_str!("../ptx/kernels_sm80.ptx"), "\0");
+/// sm_70 原版 PTX（算力 7.0–7.5：Volta / Turing RTX 20 / T4，含 shfl.sync）。
 const PTX_SM70: &str = concat!(include_str!("../ptx/kernels_sm70.ptx"), "\0");
-/// `.target` 改成 sm_61 的 PTX（算力 6.1、6.2）。
+/// sm_61 版 PTX（算力 6.1、6.2：Pascal GTX 10，纯共享内存归约）。
 const PTX_SM61: &str = concat!(include_str!("../ptx/kernels_sm61.ptx"), "\0");
 
 /// 内核函数句柄，名字与 `kernels/src` 里的 `#[no_mangle]` 函数一一对应。
 pub(crate) struct Kernels {
     pub sgemm: Handle,
+    pub sgemm_64x128: Handle,
+    pub sgemm_nt_bf16: Handle,
+    pub sgemm_nt_f32: Handle,
+    pub sgemm_nt_64x128_bf16: Handle,
+    pub sgemm_nt_64x128_f32: Handle,
+    pub gemv_nt_bf16: Handle,
+    pub gemv_nt_f32: Handle,
+    /// 仅 sm_80+（RTX 30/40/50 & A100/L4/H100/B200）模块提供：原生 BF16 Tensor Core MMA。
+    pub mma_nt_bf16: Option<Handle>,
     pub im2col: Handle,
     pub depthwise: Handle,
     pub add_bias: Handle,
@@ -66,15 +77,27 @@ pub(crate) struct Kernels {
     pub add2: Handle,
     pub copy_part: Handle,
     pub interp_nearest: Handle,
+    pub resize_bilinear: Handle,
     pub chw_to_seq: Handle,
+    pub seq_to_chw: Handle,
     pub conv_transpose: Handle,
     pub layer_norm: Handle,
     pub attn_split: Handle,
+    pub attn_qkv_split: Handle,
     pub attn_softmax: Handle,
     pub attn_merge: Handle,
     pub ctc_digest: Handle,
+    pub argmax_rows: Handle,
     pub pad_all: Handle,
     pub crop_cols: Handle,
+    pub sam_win_partition: Handle,
+    pub sam_win_unpartition: Handle,
+    pub sam_rel_pos_softmax: Handle,
+    pub embed_lookup_bf16: Handle,
+    pub embed_lookup_f32: Handle,
+    pub kv_append: Handle,
+    pub decoder_attn: Handle,
+    pub deform_attn_sample: Handle,
 }
 
 /// 一块 N 卡上的上下文、载好的内核模块和函数表。所有方法取 `&self`，可以跨线程共享。
@@ -87,6 +110,8 @@ pub struct Gpu {
     k: Kernels,
     name: String,
     cc: (i32, i32),
+    sm_count: usize,
+    use_tc_bf16: bool,
     ptx: &'static Ptx,
 }
 
@@ -140,6 +165,7 @@ struct Picked {
     drv: Driver,
     dev: c_int,
     cc: (i32, i32),
+    sm_count: usize,
     ptx: &'static Ptx,
     name: String,
 }
@@ -176,12 +202,14 @@ fn pick(index: usize) -> Result<Picked, String> {
         Ok(v)
     };
     let cc = (attr(ATTR_CC_MAJOR)?, attr(ATTR_CC_MINOR)?);
+    let sm_count = attr(ATTR_SM_COUNT).unwrap_or(1).max(1) as usize;
     let ptx = select_ptx(cc)?;
     let name = device_name(&drv, dev);
     Ok(Picked {
         drv,
         dev,
         cc,
+        sm_count,
         ptx,
         name,
     })
@@ -255,6 +283,7 @@ impl Gpu {
             drv,
             dev,
             cc,
+            sm_count,
             ptx,
             name,
         } = pick(index)?;
@@ -273,22 +302,45 @@ impl Gpu {
             k: Kernels::null(),
             name,
             cc,
+            sm_count,
+            use_tc_bf16: false,
             ptx,
         };
         gpu.bind()?;
-        gpu.module = load_module(&gpu.drv, ptx.source)?;
-        gpu.k = Kernels::get(&gpu.drv, gpu.module)?;
+        // 若驱动过旧不支持 sm_80 PTX（PTX 7.0+），自动退回 sm_70 模块（含 shfl.sync）
+        match load_module(&gpu.drv, ptx.source) {
+            Ok(m) => gpu.module = m,
+            Err(_) if ptx.name == "sm_80" => {
+                gpu.ptx = &SM70;
+                gpu.module = load_module(&gpu.drv, SM70.source)?;
+            }
+            Err(e) => return Err(e),
+        }
+        gpu.k = Kernels::get(&gpu.drv, gpu.module, gpu.ptx.name == "sm_80")?;
+        if gpu.k.mma_nt_bf16.is_some() && !mma_disabled_by_env() {
+            gpu.use_tc_bf16 = gpu.verify_mma_bf16();
+        }
         Ok(gpu)
     }
 
-    /// 设备名，例如 “NVIDIA GeForce GTX 1070”。
+    /// 设备名，例如 “NVIDIA GeForce GTX 1070” 或 “NVIDIA GeForce RTX 4090”。
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// 算力 (主, 次)，例如 (6, 1)。
+    /// 算力 (主, 次)，例如 (6, 1) 或 (8, 9)。
     pub fn compute_capability(&self) -> (i32, i32) {
         self.cc
+    }
+
+    /// 流多处理器（SM）数量，供动态瓦片与网格调度适配各代 GTX / RTX / 数据中心显卡。
+    pub fn sm_count(&self) -> usize {
+        self.sm_count
+    }
+
+    /// 是否已通过启动自检并启用硬件 BF16 Tensor Core（`sm_80+`：RTX 30/40/50 & A100/L4/H100/B200）。
+    pub fn has_tensor_core_bf16(&self) -> bool {
+        self.use_tc_bf16
     }
 
     /// 现在的空闲显存（字节）。
@@ -319,6 +371,18 @@ impl Gpu {
     }
 }
 
+fn mma_disabled_by_env() -> bool {
+    for key in ["YOLOWPDF_GPU_MMA", "PAGESIFT_GPU_MMA"] {
+        if std::env::var(key)
+            .ok()
+            .is_some_and(|v| v.eq_ignore_ascii_case("off") || v == "0")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl Drop for Gpu {
     fn drop(&mut self) {
         // 出错也只能忽略：Drop 里没有地方报
@@ -336,6 +400,10 @@ struct Ptx {
     source: &'static str,
 }
 
+static SM80: Ptx = Ptx {
+    name: "sm_80",
+    source: PTX_SM80,
+};
 static SM70: Ptx = Ptx {
     name: "sm_70",
     source: PTX_SM70,
@@ -345,12 +413,14 @@ static SM61: Ptx = Ptx {
     source: PTX_SM61,
 };
 
-/// 按算力挑 PTX：≥ 7.0 用 sm_70 原版；6.1、6.2 用改过文件头的 sm_61 版；更老的不支持
-/// （.target sm_61 的 PTX 在 6.0 的卡上 JIT 会失败）。
+/// 按算力挑 PTX：
+/// - ≥ 8.0（Ampere RTX 30 / Ada RTX 40 / Hopper H100 / Blackwell RTX 50 & B200）→ `sm_80`（含 BF16 Tensor Core + shfl.sync）
+/// - 7.0–7.5（Volta V100 / Turing RTX 20 / T4）→ `sm_70`（含 shfl.sync）
+/// - 6.1–6.2（Pascal GTX 10）→ `sm_61`（纯共享内存归约）
 fn select_ptx(cc: (i32, i32)) -> Result<&'static Ptx, String> {
     match cc {
-        // [协议] PTX ISA：sm_70 是 Volta 的算力 7.0；sm_61 覆盖算力 6.1 与 6.2
-        (major, _) if major >= 7 => Ok(&SM70),
+        (major, _) if major >= 8 => Ok(&SM80),
+        (7, _) => Ok(&SM70),
         (6, minor) if minor >= 1 => Ok(&SM61),
         (major, minor) => Err(format!(
             "GPU compute capability {major}.{minor} is too old, need at least 6.1 (Pascal)"
@@ -399,6 +469,14 @@ impl Kernels {
         let n = null_mut();
         Kernels {
             sgemm: n,
+            sgemm_64x128: n,
+            sgemm_nt_bf16: n,
+            sgemm_nt_f32: n,
+            sgemm_nt_64x128_bf16: n,
+            sgemm_nt_64x128_f32: n,
+            gemv_nt_bf16: n,
+            gemv_nt_f32: n,
+            mma_nt_bf16: None,
             im2col: n,
             depthwise: n,
             add_bias: n,
@@ -417,19 +495,31 @@ impl Kernels {
             add2: n,
             copy_part: n,
             interp_nearest: n,
+            resize_bilinear: n,
             chw_to_seq: n,
+            seq_to_chw: n,
             conv_transpose: n,
             layer_norm: n,
             attn_split: n,
+            attn_qkv_split: n,
             attn_softmax: n,
             attn_merge: n,
             ctc_digest: n,
+            argmax_rows: n,
             pad_all: n,
             crop_cols: n,
+            sam_win_partition: n,
+            sam_win_unpartition: n,
+            sam_rel_pos_softmax: n,
+            embed_lookup_bf16: n,
+            embed_lookup_f32: n,
+            kv_append: n,
+            decoder_attn: n,
+            deform_attn_sample: n,
         }
     }
 
-    fn get(drv: &Driver, module: Handle) -> Result<Kernels, String> {
+    fn get(drv: &Driver, module: Handle, has_sm80: bool) -> Result<Kernels, String> {
         let f = |name: &CStr| -> Result<Handle, String> {
             let mut h = null_mut();
             let what = format!("cuModuleGetFunction({})", name.to_string_lossy());
@@ -441,6 +531,18 @@ impl Kernels {
         };
         Ok(Kernels {
             sgemm: f(c"sgemm")?,
+            sgemm_64x128: f(c"sgemm_64x128")?,
+            sgemm_nt_bf16: f(c"sgemm_nt_bf16")?,
+            sgemm_nt_f32: f(c"sgemm_nt_f32")?,
+            sgemm_nt_64x128_bf16: f(c"sgemm_nt_64x128_bf16")?,
+            sgemm_nt_64x128_f32: f(c"sgemm_nt_64x128_f32")?,
+            gemv_nt_bf16: f(c"gemv_nt_bf16")?,
+            gemv_nt_f32: f(c"gemv_nt_f32")?,
+            mma_nt_bf16: if has_sm80 {
+                f(c"mma_nt_bf16").ok()
+            } else {
+                None
+            },
             im2col: f(c"im2col")?,
             depthwise: f(c"depthwise")?,
             add_bias: f(c"add_bias")?,
@@ -459,15 +561,27 @@ impl Kernels {
             add2: f(c"add2")?,
             copy_part: f(c"copy_part")?,
             interp_nearest: f(c"interp_nearest")?,
+            resize_bilinear: f(c"resize_bilinear")?,
             chw_to_seq: f(c"chw_to_seq")?,
+            seq_to_chw: f(c"seq_to_chw")?,
             conv_transpose: f(c"conv_transpose")?,
             layer_norm: f(c"layer_norm")?,
             attn_split: f(c"attn_split")?,
+            attn_qkv_split: f(c"attn_qkv_split")?,
             attn_softmax: f(c"attn_softmax")?,
             attn_merge: f(c"attn_merge")?,
             ctc_digest: f(c"ctc_digest")?,
+            argmax_rows: f(c"argmax_rows")?,
             pad_all: f(c"pad_all")?,
             crop_cols: f(c"crop_cols")?,
+            sam_win_partition: f(c"sam_win_partition")?,
+            sam_win_unpartition: f(c"sam_win_unpartition")?,
+            sam_rel_pos_softmax: f(c"sam_rel_pos_softmax")?,
+            embed_lookup_bf16: f(c"embed_lookup_bf16")?,
+            embed_lookup_f32: f(c"embed_lookup_f32")?,
+            kv_append: f(c"kv_append")?,
+            decoder_attn: f(c"decoder_attn")?,
+            deform_attn_sample: f(c"deform_attn_sample")?,
         })
     }
 }
@@ -487,18 +601,27 @@ mod tests {
     #[test]
     fn ptx_by_compute_capability() {
         let src = |cc| select_ptx(cc).map(|p| p.source);
-        assert!(src((8, 6)).unwrap().contains("\n.target sm_70\n"));
-        assert!(src((7, 0)).unwrap().contains("\n.target sm_70\n"));
-        assert!(src((6, 1)).unwrap().contains("\n.target sm_61\n"));
-        assert!(src((6, 2)).unwrap().contains("\n.target sm_61\n"));
-        assert_eq!(select_ptx((6, 1)).unwrap().name, "sm_61");
-        assert_eq!(select_ptx((8, 6)).unwrap().name, "sm_70");
+        // Ampere / Ada / Hopper / Blackwell (RTX 30/40/50 & A100/H100/B200)
+        for cc in [(8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)] {
+            assert!(src(cc).unwrap().contains("\n.target sm_80\n"), "{cc:?}");
+            assert_eq!(select_ptx(cc).unwrap().name, "sm_80", "{cc:?}");
+        }
+        // Volta & Turing (V100 / RTX 20 / T4)
+        for cc in [(7, 0), (7, 2), (7, 5)] {
+            assert!(src(cc).unwrap().contains("\n.target sm_70\n"), "{cc:?}");
+            assert_eq!(select_ptx(cc).unwrap().name, "sm_70", "{cc:?}");
+        }
+        // Pascal (GTX 10)
+        for cc in [(6, 1), (6, 2)] {
+            assert!(src(cc).unwrap().contains("\n.target sm_61\n"), "{cc:?}");
+            assert_eq!(select_ptx(cc).unwrap().name, "sm_61", "{cc:?}");
+        }
         assert!(src((6, 0)).is_err());
         assert!(src((5, 2)).is_err());
         assert!(
-            PTX_SM61.is_ascii() && PTX_SM70.is_ascii(),
+            PTX_SM61.is_ascii() && PTX_SM70.is_ascii() && PTX_SM80.is_ascii(),
             "ptxas 只收 ASCII"
         );
-        assert!(PTX_SM61.ends_with('\0') && PTX_SM70.ends_with('\0'));
+        assert!(PTX_SM61.ends_with('\0') && PTX_SM70.ends_with('\0') && PTX_SM80.ends_with('\0'));
     }
 }

@@ -2,6 +2,8 @@
 //! 按头切开后做缩放点积。K、V 由调用方算好并保存（自注意力逐步追加、交叉注意力只算一次），
 //! 这里只负责用查询去注意。
 
+use yolowpdf_gpu::{BatchExec, DevTensor};
+use yolowpdf_infer::exec::Exec;
 use yolowpdf_infer::{Linear, Tensor, Weights};
 
 pub(super) struct Attention {
@@ -42,6 +44,23 @@ impl Attention {
         debug_assert_eq!(hd * self.heads, d);
         self.out.forward(&Tensor::new(vec![t, d], out))
     }
+
+    /// 显存驻留多头注意力（融合在线 Flash-style `decoder_attn`，零 `[T, S]` 显存开销）。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn attend_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        x: &DevTensor<'c, 'g>,
+        keys: &DevTensor<'c, 'g>,
+        values: &DevTensor<'c, 'g>,
+        kv_len: usize,
+        past: usize,
+        is_causal: bool,
+    ) -> DevTensor<'c, 'g> {
+        let q = e.linear(&self.q, x);
+        let ctx = e.decoder_attn_dev(&q, keys, values, self.heads, kv_len, past, is_causal);
+        e.linear(&self.out, &ctx)
+    }
 }
 
 /// 逐行、逐头的缩放点积注意力：
@@ -65,23 +84,15 @@ fn attend_rows(
             let at = h * hd;
             let qh = &qr[at..at + hd];
             scores.clear();
-            scores.extend(keys[..n * d].chunks_exact(d).map(|k| {
-                let dot: f32 = qh.iter().zip(&k[at..at + hd]).map(|(a, b)| a * b).sum();
-                dot * scale
-            }));
-            // softmax：减去最大值再取指数，与 `ops::softmax_rows` 相同
-            let m = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let mut sum = 0f32;
-            for s in &mut scores {
-                *s = (*s - m).exp();
-                sum += *s;
-            }
+            scores.extend(
+                keys[..n * d]
+                    .chunks_exact(d)
+                    .map(|k| yolowpdf_infer::hw::dot_f32(qh, &k[at..at + hd]) * scale),
+            );
+            yolowpdf_infer::hw::softmax_row(&mut scores);
             let oh = &mut or[at..at + hd];
-            for (p, v) in scores.iter().zip(values[..n * d].chunks_exact(d)) {
-                let p = p / sum;
-                for (o, v) in oh.iter_mut().zip(&v[at..at + hd]) {
-                    *o += p * v;
-                }
+            for (&p, v) in scores.iter().zip(values[..n * d].chunks_exact(d)) {
+                yolowpdf_infer::hw::axpy_f32(oh, &v[at..at + hd], p);
             }
         }
     }

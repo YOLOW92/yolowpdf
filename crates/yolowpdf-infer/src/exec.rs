@@ -22,6 +22,8 @@ pub trait Exec {
     fn act(&self, a: Activation, x: &mut Self::T);
     fn add(&self, a: &Self::T, b: &Self::T) -> Self::T;
     fn add_assign(&self, a: &mut Self::T, b: &Self::T);
+    /// 把常量数组（如位置编码 `pos_embed`）逐元素加到 `x` 上；GPU 端按指针缓存。
+    fn add_const(&self, x: &mut Self::T, c: &[f32]);
     fn pad_right_bottom(&self, x: &Self::T, right: usize, bottom: usize) -> Self::T;
     fn max_pool2d(
         &self,
@@ -40,12 +42,46 @@ pub trait Exec {
     fn concat(&self, xs: &[&Self::T]) -> Self::T;
     /// 最近邻插值到 `oh × ow`。
     fn upsample(&self, x: &Self::T, oh: usize, ow: usize) -> Self::T;
+    /// 双线性插值到 `oh × ow`（`align_corners=False`）。
+    fn resize_bilinear(&self, x: &Self::T, oh: usize, ow: usize) -> Self::T;
     fn chw_to_seq(&self, x: &Self::T) -> Self::T;
+    fn seq_to_chw(&self, x: &Self::T, h: usize, w: usize) -> Self::T;
     fn linear(&self, l: &Linear, x: &Self::T) -> Self::T;
     fn layer_norm(&self, l: &LayerNorm, x: &Self::T) -> Self::T;
     /// 多头自注意力的中段：输入线性层出来的 `[T, 3C]`（列 = s·C + h·hd + d，s 为 0 = q、1 = k、2 = v），
     /// 返回拼回的 `[T, C]`，分数按 `head_dim^−0.5` 缩放。
     fn attention(&self, qkv: &Self::T, heads: usize) -> Self::T;
+    /// 独立 Q/K/V 多头缩放点积注意力：`q, k, v` 为 `[T, C]`，返回 `[T, C]`。
+    fn attention_qkv(&self, q: &Self::T, k: &Self::T, v: &Self::T, heads: usize) -> Self::T;
+    /// SAM 窗口切分：`[h·w, c]` → `([ph·pw, c], ph, pw)`。
+    fn sam_window_partition(
+        &self,
+        x: &Self::T,
+        h: usize,
+        w: usize,
+        win: usize,
+    ) -> (Self::T, usize, usize);
+    /// SAM 窗口还原：`[ph·pw, c]` → `[h·w, c]`。
+    fn sam_window_unpartition(
+        &self,
+        x: &Self::T,
+        ph: usize,
+        pw: usize,
+        h: usize,
+        w: usize,
+        win: usize,
+    ) -> Self::T;
+    /// SAM 分解 2D 相对位置自注意力：`qkv` 为 `[G·sh·sw, 3C]`，`rel_h` `[sh·sh·hd]`，`rel_w` `[sw·sw·hd]`。
+    #[allow(clippy::too_many_arguments)]
+    fn sam_attention(
+        &self,
+        qkv: &Self::T,
+        heads: usize,
+        side_h: usize,
+        side_w: usize,
+        rel_h: &[f32],
+        rel_w: &[f32],
+    ) -> Self::T;
     /// CTC 摘要：每个样本一个列表，每步一个（最大类下标，softmax 的最大概率）。
     fn ctc_digest(&self, logits: &Self::T) -> Vec<Vec<(u32, f32)>>;
 }
@@ -83,10 +119,12 @@ impl Exec for Cpu {
     }
 
     fn add_assign(&self, a: &mut Tensor, b: &Tensor) {
-        assert_eq!(a.shape, b.shape, "相加的形状不同");
-        for (a, b) in a.data.iter_mut().zip(&b.data) {
-            *a += b;
-        }
+        ops::add_assign(a, b);
+    }
+
+    fn add_const(&self, x: &mut Tensor, c: &[f32]) {
+        assert_eq!(x.data.len(), c.len(), "常量加的长度不符");
+        crate::hw::add_assign_slice(&mut x.data, c);
     }
 
     fn pad_right_bottom(&self, x: &Tensor, right: usize, bottom: usize) -> Tensor {
@@ -129,8 +167,43 @@ impl Exec for Cpu {
         ops::interpolate_nearest(x, oh, ow)
     }
 
+    fn resize_bilinear(&self, x: &Tensor, oh: usize, ow: usize) -> Tensor {
+        let (c, h, w) = x.chw();
+        if (h, w) == (oh, ow) {
+            return x.clone();
+        }
+        let taps = |input: usize, output: usize| -> Vec<(usize, usize, f32)> {
+            let scale = input as f32 / output as f32;
+            (0..output)
+                .map(|o| {
+                    let src = ((o as f32 + 0.5) * scale - 0.5).max(0.0);
+                    let i0 = (src as usize).min(input - 1);
+                    (i0, (i0 + 1).min(input - 1), src - i0 as f32)
+                })
+                .collect()
+        };
+        let tx = taps(w, ow);
+        let ty = taps(h, oh);
+        let mut out = Vec::with_capacity(c * oh * ow);
+        for plane in x.data.chunks_exact(h * w) {
+            for &(y0, y1, ly) in &ty {
+                let (r0, r1) = (&plane[y0 * w..(y0 + 1) * w], &plane[y1 * w..(y1 + 1) * w]);
+                out.extend(tx.iter().map(|&(x0, x1, lx)| {
+                    let top = r0[x0] * (1.0 - lx) + r0[x1] * lx;
+                    let bottom = r1[x0] * (1.0 - lx) + r1[x1] * lx;
+                    top * (1.0 - ly) + bottom * ly
+                }));
+            }
+        }
+        Tensor::new(vec![c, oh, ow], out)
+    }
+
     fn chw_to_seq(&self, x: &Tensor) -> Tensor {
         ops::chw_to_seq(x)
+    }
+
+    fn seq_to_chw(&self, x: &Tensor, h: usize, w: usize) -> Tensor {
+        ops::seq_to_chw(x, h, w)
     }
 
     fn linear(&self, l: &Linear, x: &Tensor) -> Tensor {
@@ -143,11 +216,10 @@ impl Exec for Cpu {
 
     fn attention(&self, qkv: &Tensor, heads: usize) -> Tensor {
         let (t, c3) = qkv.tc();
-        let c = c3 / 3; // [协议] q、k、v 三份
+        let c = c3 / 3;
         let hd = c / heads;
         let scale = attention_scale(hd);
         let mut out = vec![0f32; t * c];
-        // 取第 s 份（0 = q、1 = k、2 = v）第 h 个头，成 [T, hd]
         let take = |s: usize, h: usize| {
             let mut d = Vec::with_capacity(t * hd);
             for row in qkv.data.chunks(3 * c) {
@@ -160,18 +232,186 @@ impl Exec for Cpu {
             let q = take(0, h);
             let kt = ops::transpose(&take(1, h));
             let v = take(2, h);
-            let mut a = ops::matmul(&q, &kt); // [T, T]
-            for s in &mut a.data {
-                *s *= scale;
-            }
+            let mut a = ops::matmul(&q, &kt);
+            crate::hw::scale_slice(&mut a.data, scale);
             ops::softmax_rows(&mut a);
-            let o = ops::matmul(&a, &v); // [T, hd]
-            // 各头拼回 [T, C]：列 = h·hd + d
+            let o = ops::matmul(&a, &v);
             for (i, row) in o.data.chunks(hd).enumerate() {
                 out[i * c + h * hd..i * c + (h + 1) * hd].copy_from_slice(row);
             }
         }
         Tensor::new(vec![t, c], out)
+    }
+
+    fn attention_qkv(&self, q: &Tensor, k: &Tensor, v: &Tensor, heads: usize) -> Tensor {
+        let (t, c) = q.tc();
+        let d = c / heads;
+        let scale = (d as f32).sqrt().recip();
+        let mut out = vec![0f32; t * c];
+        let cols = |x: &Tensor, at: usize| -> Tensor {
+            let mut data = Vec::with_capacity(t * d);
+            for row in x.data.chunks_exact(c) {
+                data.extend_from_slice(&row[at..at + d]);
+            }
+            Tensor::new(vec![t, d], data)
+        };
+        for h in 0..heads {
+            let at = h * d;
+            let kt = ops::transpose(&cols(k, at));
+            let mut s = ops::matmul(&cols(q, at), &kt);
+            crate::hw::scale_slice(&mut s.data, scale);
+            ops::softmax_rows(&mut s);
+            let o = ops::matmul(&s, &cols(v, at));
+            for (dst, src) in out.chunks_exact_mut(c).zip(o.data.chunks_exact(d)) {
+                dst[at..at + d].copy_from_slice(src);
+            }
+        }
+        Tensor::new(vec![t, c], out)
+    }
+
+    fn sam_window_partition(
+        &self,
+        x: &Tensor,
+        h: usize,
+        w: usize,
+        win: usize,
+    ) -> (Tensor, usize, usize) {
+        let (_, c) = x.tc();
+        let (ph, pw) = (h.next_multiple_of(win), w.next_multiple_of(win));
+        let (nh, nw) = (ph / win, pw / win);
+        let mut out = vec![0f32; ph * pw * c];
+        for wy in 0..nh {
+            for wx in 0..nw {
+                let base = (wy * nw + wx) * win * win;
+                for iy in 0..win {
+                    let y = wy * win + iy;
+                    if y >= h {
+                        break;
+                    }
+                    for ix in 0..win {
+                        let xx = wx * win + ix;
+                        if xx >= w {
+                            break;
+                        }
+                        let src = (y * w + xx) * c;
+                        let dst = (base + iy * win + ix) * c;
+                        out[dst..dst + c].copy_from_slice(&x.data[src..src + c]);
+                    }
+                }
+            }
+        }
+        (Tensor::new(vec![ph * pw, c], out), ph, pw)
+    }
+
+    fn sam_window_unpartition(
+        &self,
+        x: &Tensor,
+        _ph: usize,
+        pw: usize,
+        h: usize,
+        w: usize,
+        win: usize,
+    ) -> Tensor {
+        let (_, c) = x.tc();
+        let nw = pw / win;
+        let mut out = vec![0f32; h * w * c];
+        for y in 0..h {
+            let (wy, iy) = (y / win, y % win);
+            for xx in 0..w {
+                let (wx, ix) = (xx / win, xx % win);
+                let src = ((wy * nw + wx) * win * win + iy * win + ix) * c;
+                let dst = (y * w + xx) * c;
+                out[dst..dst + c].copy_from_slice(&x.data[src..src + c]);
+            }
+        }
+        Tensor::new(vec![h * w, c], out)
+    }
+
+    fn sam_attention(
+        &self,
+        qkv: &Tensor,
+        heads: usize,
+        side_h: usize,
+        side_w: usize,
+        rel_h: &[f32],
+        rel_w: &[f32],
+    ) -> Tensor {
+        let (n, c3) = qkv.tc();
+        let c = c3 / 3;
+        let t = side_h * side_w;
+        let groups = n / t;
+        let hd = c / heads;
+        let scale = (hd as f32).powf(-0.5);
+        let mut out = vec![0f32; n * c];
+        let run_head = |g: usize, h: usize, parallel: bool| -> Vec<f32> {
+            let take = |part: usize| -> Vec<f32> {
+                let mut d = Vec::with_capacity(t * hd);
+                let per = 3 * c;
+                for row in qkv.data[g * t * per..(g + 1) * t * per].chunks_exact(per) {
+                    let at = part * c + h * hd;
+                    d.extend_from_slice(&row[at..at + hd]);
+                }
+                d
+            };
+            let q = take(0);
+            let mut qs_data = q.clone();
+            crate::hw::scale_slice(&mut qs_data, scale);
+            let qs = Tensor::new(vec![t, hd], qs_data);
+            let kt = ops::transpose(&Tensor::new(vec![t, hd], take(1)));
+            let v = Tensor::new(vec![t, hd], take(2));
+            let mut a = ops::matmul(&qs, &kt);
+            let row_fn = |i: usize, row: &mut [f32]| {
+                let qi = &q[i * hd..(i + 1) * hd];
+                let (y, x) = (i / side_w, i % side_w);
+                let rh: Vec<f32> = (0..side_h)
+                    .map(|kh| crate::hw::dot_f32(qi, &rel_h[(y * side_h + kh) * hd..][..hd]))
+                    .collect();
+                let rw: Vec<f32> = (0..side_w)
+                    .map(|kw| crate::hw::dot_f32(qi, &rel_w[(x * side_w + kw) * hd..][..hd]))
+                    .collect();
+                for (kh, seg) in row.chunks_exact_mut(side_w).enumerate() {
+                    let rhk = rh[kh];
+                    for (v, &r) in seg.iter_mut().zip(&rw) {
+                        *v += rhk + r;
+                    }
+                }
+                crate::hw::softmax_row(row);
+            };
+            if parallel {
+                crate::par::parallel_chunks_mut(&mut a.data, t, row_fn);
+            } else {
+                for (i, row) in a.data.chunks_exact_mut(t).enumerate() {
+                    row_fn(i, row);
+                }
+            }
+            ops::matmul(&a, &v).data
+        };
+        if groups > 1 {
+            let total = groups * heads;
+            let mut results: Vec<Vec<f32>> = vec![Vec::new(); total];
+            let ptr = results.as_mut_ptr() as usize;
+            crate::par::parallel_for(total, |idx| {
+                let res = run_head(idx / heads, idx % heads, false);
+                // SAFETY: 每个 `idx` 唯一对应 `results[idx]`，且在并行块结束前 `results` 不移动。
+                unsafe { *(ptr as *mut Vec<f32>).add(idx) = res };
+            });
+            for (idx, o) in results.iter().enumerate() {
+                let (g, h) = (idx / heads, idx % heads);
+                for (i, row) in o.chunks_exact(hd).enumerate() {
+                    let at = (g * t + i) * c + h * hd;
+                    out[at..at + hd].copy_from_slice(row);
+                }
+            }
+        } else {
+            for h in 0..heads {
+                let o = run_head(0, h, true);
+                for (i, row) in o.chunks_exact(hd).enumerate() {
+                    let at = i * c + h * hd;
+                    out[at..at + hd].copy_from_slice(row);
+                }
+            }
+        }
+        Tensor::new(vec![n, c], out)
     }
 
     fn ctc_digest(&self, logits: &Tensor) -> Vec<Vec<(u32, f32)>> {

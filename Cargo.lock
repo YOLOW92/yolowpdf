@@ -623,13 +623,13 @@ checksum = "d4ca08e5ef825b65b056d9efbd95c8750683f0a6d0466d02e96dc2e4e360f3d2"
 
 [[package]]
 name = "yolow64"
-version = "0.4.0"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "807be2deeaecab201c08a0144547ca41c154bab556fed24ded3977888a175632"
+checksum = "95aec1afcae6f6fadaced0a1097651e45c4875129cd5dc6e8fa721cc946366cf"
 
 [[package]]
 name = "yolowpdf"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "aes",
  "brotli-decompressor 6.3.1",
@@ -648,21 +648,21 @@ dependencies = [
 
 [[package]]
 name = "yolowpdf-gpu"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "yolowpdf-infer",
 ]
 
 [[package]]
 name = "yolowpdf-infer"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "yolowpdf-ocr"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "yolowpdf-testkit"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
 ]

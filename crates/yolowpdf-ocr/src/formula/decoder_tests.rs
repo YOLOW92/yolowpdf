@@ -282,6 +282,73 @@ fn speculative_matches_greedy_bit_for_bit() {
     }
 }
 
+#[test]
+fn repeat_loop_guard_truncates_cycles() {
+    // 正常短序列与合法重复（如 5 个连续 0）不触发
+    assert_eq!(detect_repeat_loop(&[1, 2, 3, 0, 0, 0, 0, 0]), None);
+    assert_eq!(
+        detect_repeat_loop(&[1, 2, 3, 4, 5, 6, 7, 1, 2, 3, 4, 5, 6, 7]),
+        None
+    );
+    // 周期 1 连续 12 次触发
+    assert_eq!(detect_repeat_loop(&[5u32; 12]), Some((1, 12)));
+    // 周期 7 连续 3 次触发
+    let mut seq = vec![99u32, 98];
+    for _ in 0..3 {
+        seq.extend([10, 11, 12, 13, 14, 15, 16]);
+    }
+    assert_eq!(detect_repeat_loop(&seq), Some((7, 3)));
+    // biased(33, 5) 原本会无限吐 5，guarded 应在第 12 个时截断为仅 1 个 5
+    let dec = biased(33, 5);
+    let mem = memory(34, 4);
+    assert_eq!(dec.generate_guarded(&mem, POSITIONS).unwrap(), vec![5]);
+}
+
+#[test]
+fn gpu_decoder_matches_cpu_greedy_and_mtp() {
+    use std::sync::Arc;
+    use yolowpdf_gpu::{Ctx, Gpu, Owner};
+
+    let Ok(gpu) = Gpu::open() else { return };
+    let ctx = Ctx::new(&gpu);
+
+    for with_mtp in [false, true] {
+        let mut tensors = tiny_tensors(77);
+        let mut r = Rng(1077);
+        if with_mtp {
+            for k in 0..4 {
+                tensors.push((
+                    format!("mtp_heads.{k}.proj.weight"),
+                    vec![D, D],
+                    r.fill(D * D),
+                ));
+                tensors.push((format!("mtp_heads.{k}.proj.bias"), vec![D], r.fill(D)));
+                tensors.push((format!("mtp_heads.{k}.norm.weight"), vec![D], r.fill(D)));
+                tensors.push((format!("mtp_heads.{k}.norm.bias"), vec![D], r.fill(D)));
+            }
+        }
+        let w = Weights::from_bytes(&safetensors(&tensors)).unwrap();
+        let text = json!({
+            "d_model": D, "decoder_attention_heads": HEADS, "decoder_layers": LAYERS,
+            "activation_function": "gelu", "scale_embedding": true,
+            "num_mtp_heads": if with_mtp { 4 } else { 0 }
+        });
+        let generation = json!({
+            "decoder_start_token_id": EOS, "eos_token_id": EOS, "forced_eos_token_id": EOS,
+            "max_length": POSITIONS
+        });
+        let dec = Arc::new(Decoder::from_weights(&w, &text, &generation).unwrap());
+        let mem = memory(88, 9);
+        let cpu = dec.generate(&mem, POSITIONS).unwrap();
+        let owner: Owner = dec.clone();
+        let e = ctx.exec(1, owner);
+        let dmem = e.upload(&mem);
+        let gpu_ids = dec.generate_on_gpu(&e, &dmem, POSITIONS).unwrap();
+        e.finish().unwrap();
+        assert_eq!(gpu_ids, cpu, "with_mtp={with_mtp}");
+    }
+}
+
 /// 真实权重 + 随机 memory：流程能跑、无 NaN、能停。用
 /// `cargo test --profile quick -p yolowpdf-ocr real_weights -- --ignored --nocapture` 跑。
 #[test]

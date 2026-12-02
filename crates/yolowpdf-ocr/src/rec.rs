@@ -36,7 +36,12 @@ struct ConvAct {
 impl ConvAct {
     /// 读 `{p}.convolution`、`{p}.normalization`；补边 (kh/2, kw/2)，深度卷积时 groups = 输出通道。
     fn load(w: &Weights, p: &str, depthwise: bool, act: Activation) -> Result<ConvAct, String> {
-        let shape = w.get(&format!("{p}.convolution.weight"))?.shape.clone();
+        let wn = format!("{p}.convolution.weight");
+        let shape = w
+            .meta(&wn)
+            .ok_or_else(|| format!("no {wn} in the weights"))?
+            .shape
+            .clone();
         let groups = if depthwise { shape[0] } else { 1 };
         let mut conv = Conv2d::load(
             w,
@@ -146,20 +151,21 @@ impl Rec {
             .map_or(DEFAULT_HEADS, |v| v as usize);
         let p = "head.encoder";
         let mut blocks = Vec::new();
-        while w
-            .opt(&format!(
-                "{p}.svtr_block.{}.layer_norm1.weight",
-                blocks.len()
-            ))
-            .is_some()
-        {
+        while w.contains(&format!(
+            "{p}.svtr_block.{}.layer_norm1.weight",
+            blocks.len()
+        )) {
             let i = blocks.len();
             blocks.push(Block::load(&w, &format!("{p}.svtr_block.{i}"), heads, act)?);
         }
         if blocks.is_empty() {
             return Err("no svtr_block in the weights".into());
         }
-        let hidden = w.get(&format!("{p}.norm.weight"))?.shape[0];
+        let nw = format!("{p}.norm.weight");
+        let hidden = w
+            .meta(&nw)
+            .ok_or_else(|| format!("no {nw} in the weights"))?
+            .shape[0];
         if hidden % heads != 0 {
             return Err(format!(
                 "hidden_size {hidden} is not divisible by {heads} heads"
@@ -176,10 +182,10 @@ impl Rec {
             })
             .collect::<Result<_, _>>()?;
         let head = Linear::load(&w, "head.head")?;
-        if head.weight_t.shape[1] != chars.len() {
+        if head.out_features() != chars.len() {
             return Err(format!(
                 "output layer has {} classes but the character list has {} items",
-                head.weight_t.shape[1],
+                head.out_features(),
                 chars.len()
             ));
         }

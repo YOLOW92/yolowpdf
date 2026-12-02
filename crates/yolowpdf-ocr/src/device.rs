@@ -5,7 +5,8 @@ use yolowpdf_gpu::GpuInfo;
 
 use crate::models::{
     FORMULA, LAYOUT, MEDIUM_DET, MEDIUM_REC, Model, SMALL_DET, SMALL_REC, V2_DET, V2_FORMULA,
-    V2_LAYOUT, V2_REC_LATIN, V2_REC_MULTI, V3_REC_LATIN, V3_REC_MULTI,
+    V2_LAYOUT, V2_REC_LATIN, V2_REC_MULTI, V4_DET, V4_FORMULA, V4_LAYOUT, V4_REC_LATIN,
+    V4_REC_MULTI,
 };
 
 /// 想用的设备。配置 `[gpu] mode` 的对应：`off` → `Cpu`，`cuda` → `Gpu { index: 0 }`，
@@ -125,20 +126,32 @@ pub struct ModelChoice {
 
 impl ModelChoice {
     fn yolow(accurate: bool, script: RecScript) -> ModelChoice {
-        let rec = match (accurate, script) {
-            (false, RecScript::Multi) => V2_REC_MULTI,
-            (false, RecScript::Latin) => V2_REC_LATIN,
-            (true, RecScript::Multi) => V3_REC_MULTI,
-            (true, RecScript::Latin) => V3_REC_LATIN,
-        };
-        ModelChoice {
-            det: V2_DET,
-            rec,
-            layout: V2_LAYOUT,
-            formula: V2_FORMULA,
-            suite: ModelSuite::Yolow,
-            script,
-            tier: if accurate { "accurate" } else { "fast" },
+        if accurate {
+            ModelChoice {
+                det: V4_DET,
+                rec: match script {
+                    RecScript::Multi => V4_REC_MULTI,
+                    RecScript::Latin => V4_REC_LATIN,
+                },
+                layout: V4_LAYOUT,
+                formula: V4_FORMULA,
+                suite: ModelSuite::Yolow,
+                script,
+                tier: "accurate",
+            }
+        } else {
+            ModelChoice {
+                det: V2_DET,
+                rec: match script {
+                    RecScript::Multi => V2_REC_MULTI,
+                    RecScript::Latin => V2_REC_LATIN,
+                },
+                layout: V2_LAYOUT,
+                formula: V2_FORMULA,
+                suite: ModelSuite::Yolow,
+                script,
+                tier: "fast",
+            }
         }
     }
 
@@ -181,11 +194,10 @@ impl ModelChoice {
     }
 }
 
-/// 高精度档在显存里至少要占多少字节（权重加一页的工作内存）。
+/// 高精度档（YolowOCR-Suite v4 旗舰四件套）在显存里至少要占多少字节（BF16 权重加一页工作显存）。
 pub fn medium_vram_bytes() -> u64 {
-    // [推导] B5 上实测的“真正需要”峰值 2288 MiB（benchmarks/history/1.0/g3，权重 + 在用张量，并行 1 页）。
-    // 这是批大小按显存放开时的值，显存少时批会变小，所以这个门槛偏保守
-    2288 << 20
+    // [推导] V4 四件套 BF16 权重 ~1.45 GB + 单批工作显存上限 512 MiB ≈ 2.4–2.5 GiB（兼容 4 GB RTX 显卡）
+    2560 << 20
 }
 
 /// 按质量档和设备选默认套件（自研 MIT [`ModelSuite::Yolow`]、多语种）的模型。
@@ -243,12 +255,14 @@ mod tests {
         assert_eq!(select_models(Quality::Auto, Device::Cpu).tier, "fast");
         let y_acc = select_models(Quality::Accurate, Device::Cpu);
         assert_eq!(y_acc.tier, "accurate");
-        assert_eq!(y_acc.det, V2_DET);
-        assert_eq!(y_acc.rec, V3_REC_MULTI);
+        assert_eq!(y_acc.det, V4_DET);
+        assert_eq!(y_acc.rec, V4_REC_MULTI);
+        assert_eq!(y_acc.layout, V4_LAYOUT);
+        assert_eq!(y_acc.formula, V4_FORMULA);
 
         let y_acc_latin =
             select_models_with(ModelSuite::Yolow, Quality::Accurate, RecScript::Latin, g);
-        assert_eq!(y_acc_latin.rec, V3_REC_LATIN);
+        assert_eq!(y_acc_latin.rec, V4_REC_LATIN);
 
         let p_fast = select_models_with(ModelSuite::Paddle, Quality::Fast, RecScript::Multi, g);
         assert_eq!(p_fast.tier, "small");

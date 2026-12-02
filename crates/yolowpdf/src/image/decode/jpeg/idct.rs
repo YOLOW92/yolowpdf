@@ -13,12 +13,6 @@ pub(super) struct Idct {
     scaled: [f32; COEFS],
 }
 
-/// [推导] AAN 蝶形里的四个乘数：2cos(π/4)、2cos(π/8)、2(cos(π/8) − cos(3π/8))、2(cos(π/8) + cos(3π/8))
-const M_C4: f32 = std::f32::consts::SQRT_2;
-const M_C2: f32 = 1.847_759; // [推导] 2cos(π/8)
-const M_C2_MINUS_C6: f32 = 1.082_392_2; // [推导] 2(cos(π/8) − cos(3π/8))
-const M_C2_PLUS_C6: f32 = 2.613_126; // [推导] 2(cos(π/8) + cos(3π/8))
-
 impl Idct {
     pub(super) fn new(quant: &[u16; COEFS]) -> Idct {
         let a = |k: usize| {
@@ -49,64 +43,8 @@ impl Idct {
             }
             return;
         }
-        let mut w = [0f32; COEFS];
-        // 第一遍：按列（固定 u，沿 v）
-        for u in 0..BLOCK {
-            let at = |v: usize| f32::from(coefs[v * BLOCK + u]) * self.scaled[v * BLOCK + u];
-            if (1..BLOCK).all(|v| coefs[v * BLOCK + u] == 0) {
-                let dc = at(0);
-                for v in 0..BLOCK {
-                    w[v * BLOCK + u] = dc;
-                }
-                continue;
-            }
-            // [协议] 一列 8 个系数，v = 0..7（8×8 块，T.81 §A.3.3）
-            let col = butterfly([at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7)]);
-            for v in 0..BLOCK {
-                w[v * BLOCK + u] = col[v];
-            }
-        }
-        // 第二遍：按行（固定 y，沿 u）
-        for y in 0..BLOCK {
-            let r = &w[y * BLOCK..(y + 1) * BLOCK];
-            let row = butterfly([r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]]);
-            let o = &mut out[y * stride..y * stride + BLOCK];
-            for x in 0..BLOCK {
-                o[x] = level(row[x]);
-            }
-        }
+        crate::hw::jpeg::idct_8x8(coefs, &self.scaled, out, stride);
     }
-}
-
-/// 一维 8 点 IDCT 的 AAN 蝶形（输入已按 AAN 缩放）。
-#[inline(always)]
-fn butterfly(i: [f32; BLOCK]) -> [f32; BLOCK] {
-    // 偶数部分
-    let (t10, t11) = (i[0] + i[4], i[0] - i[4]);
-    let t13 = i[2] + i[6];
-    let t12 = (i[2] - i[6]) * M_C4 - t13;
-    let (e0, e3, e1, e2) = (t10 + t13, t10 - t13, t11 + t12, t11 - t12);
-    // 奇数部分
-    let (z13, z10) = (i[5] + i[3], i[5] - i[3]);
-    let (z11, z12) = (i[1] + i[7], i[1] - i[7]);
-    let o7 = z11 + z13;
-    let o11 = (z11 - z13) * M_C4;
-    let z5 = (z10 + z12) * M_C2;
-    let o10 = z5 - z12 * M_C2_MINUS_C6;
-    let o12 = z5 - z10 * M_C2_PLUS_C6;
-    let o6 = o12 - o7;
-    let o5 = o11 - o6;
-    let o4 = o10 - o5;
-    [
-        e0 + o7,
-        e1 + o6,
-        e2 + o5,
-        e3 + o4,
-        e3 - o4,
-        e2 - o5,
-        e1 - o6,
-        e0 - o7,
-    ]
 }
 
 /// [协议] 8 位样本的电平偏移 128（T.81 §A.3.1），截到 0–255

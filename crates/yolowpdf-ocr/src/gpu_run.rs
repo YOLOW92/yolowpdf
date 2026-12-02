@@ -358,7 +358,12 @@ fn ewma(old: f64, new: f64) -> f64 {
     }
 }
 
-/// 宽度为 `w` 的一行能拼多大的批：可用显存 / 单行的工作内存（试算得出）。
+/// [策略] 单批识别工作显存上限（512 MiB）与最大行数（64）：足以打满各代 GTX/RTX Tensor Core，
+/// 同时防止把整张显卡的空闲显存一次性吃满，兼顾 4–8 GB 显存和多工人并发。
+const REC_BATCH_WORK_CAP: u64 = 512 << 20;
+const MAX_REC_BATCH: usize = 64;
+
+/// 宽度为 `w` 的一行能拼多大的批：受限于可用显存与单批工作上限（试算得出）。
 fn plan(worker: &Worker, rec: &Arc<Rec>, w: usize) -> Result<usize, String> {
     worker.call(|ctx: &Ctx<'_>| {
         let owner: Owner = rec.clone();
@@ -367,8 +372,11 @@ fn plan(worker: &Worker, rec: &Arc<Rec>, w: usize) -> Result<usize, String> {
         let logits = rec.logits_on(&e, &x);
         e.ctc_digest(&logits);
         let (work, weights) = e.dry_usage();
-        let avail = ctx.available_bytes()?.saturating_sub(weights);
-        Ok(((avail / work.max(1)) as usize).max(1))
+        let avail = ctx
+            .available_bytes()?
+            .saturating_sub(weights)
+            .min(REC_BATCH_WORK_CAP);
+        Ok(((avail / work.max(1)) as usize).clamp(1, MAX_REC_BATCH))
     })?
 }
 

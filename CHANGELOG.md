@@ -2,6 +2,45 @@
 
 All notable changes are listed here. The project follows [Semantic Versioning](https://semver.org/).
 
+## 0.3.0
+
+Major performance, hardware, and model upgrade across the entire workspace (`yolowpdf`, `yolowpdf-infer`, `yolowpdf-gpu`, `yolowpdf-ocr`).
+
+### PDF Core (`yolowpdf`) — Runtime-Dispatched `hw/` SIMD Acceleration
+- **Lifted `forbid(unsafe_code)` → `#![deny(unsafe_op_in_unsafe_fn)]`** with all unsafe SIMD/pointer kernels strictly isolated in `crates/yolowpdf/src/hw/` and verified by Linux MMU `PROT_NONE` guard-page boundary tests (`crates/yolowpdf/tests/safety.rs`).
+- **Self-written RFC 1951/1950 Inflate (`hw/inflate.rs`):** 64-bit Variant-4 bit-buffer, 11-bit adaptive-root canonical Huffman tables, 16-byte wildcopy with `STEP16` overlap, tolerant PDF partial-output + raw/zlib fallback + prefix early-stop; wired into `file/filter.rs`, `image/decode/file/png.rs`, and `tiff.rs`.
+- **SIMD PDF Lexer & PNG Predictor (`hw/scan.rs`):** Langdale & Lemire 2-nibble `vpshufb` AVX2/SSSE3 PDF byte-class scanner wired into `lexer.rs` + AVX2 PNG Up predictor unfiltering.
+- **AVX2 8×8 AAN JPEG IDCT (`hw/jpeg.rs`):** 8-wide vectorized 8×8 AAN IDCT with in-register transpose and clamping wired into `image/decode/jpeg/idct.rs`.
+- **`yolow64` `0.5.2`:** Upgraded [`yolow64`](https://crates.io/crates/yolow64) from `0.4.0` to `0.5.2` for Base64 Data URL generation.
+
+### CPU Inference Engine (`yolowpdf-infer`)
+- **AVX2+FMA GEMM microkernel & persistent thread pool:** Eliminated per-op thread spawn overhead and accelerated FP32/BF16 linear & convolution layers on x86-64 CPUs.
+- **BF16-native streaming `Weights::from_file`:** Streams tensors directly from disk without buffering entire safetensors files in RAM.
+- **Exact softmax underflow parity:** Fixed `hw::softmax_row` exact `0.0` underflow parity with scalar/GPU paths.
+
+### Universal Multi-Generation NVIDIA GPU Backend (`yolowpdf-gpu` + `kernels/`)
+- **3-tier embedded PTX (`sm_61`..`sm_120`):** Compiles cleanly with **0 bytes stack frame / 0 register spills across all 9 NVIDIA architectures** (`sm_61` Pascal GTX 10, `sm_70/75` Volta/Turing RTX 20, `sm_80/86/89/90/100/120` Ampere/Ada/Hopper/Blackwell RTX 30/40/50), verified via CUDA 13.0 `cuLinkCreate_v2`.
+- **Native BF16 Tensor Core MMA on `sm_80+`:** `mma_nt_bf16` kernel using `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32`, startup MMA self-test, SM-count adaptive grid tiling (`ATTR_SM_COUNT`), and automatic `sm_80 → sm_70` fallback for older drivers.
+- **100% GPU-resident `BatchExec` pipeline:** Full GPU primitives for Layout (HGNetV2 + HybridEncoder + DETR Decoder) and Formula (SAM-ViT + mBART Decoder + MTP-4) keeping ViT encoder memory in VRAM throughout decoding.
+
+### OCR Engine & Open-Source `YolowOCR-Suite v4` (`yolowpdf-ocr`)
+- **Published [`YOLOW92/yolowocr-v4`](https://huggingface.co/YOLOW92/yolowocr-v4) (Apache-2.0 BF16, 720.77M params / 1,445.1 MB, pinned rev `3f44be17`):**
+  - `det_v4_xl` (95.2 MB, 1024px, `F1=0.9392`), `rec_v4_ultra` (135.4 MB, 10L SVTR `h=512`, `1-CER=0.9635`), `rec_v4_latin_ultra` (116.4 MB, `1-CER=0.9634`), `layout_v4_xl` (235.0 MB, HGNetV2-B6 `800×800`, `F1_all=0.9319`, `plain_fp=0.00/pg`), and `formula_v4_ultra` (863.1 MB, 24L SAM-ViT-Large `448×896` + 12L Dec + MTP-4, `mean_sim=0.8730`, `tau=4.43×`).
+- **Default routing update:** `Quality::Accurate` routes to full `YolowOCR-Suite v4`; `Quality::Auto` selects `v4` when free GPU VRAM ≥ 2.5 GiB, otherwise `v2` (`Quality::Fast`).
+- **VRAM cap & LaTeX hardening:** Added Rec batch VRAM budget cap (`REC_BATCH_WORK_CAP = 512 MiB`, `MAX_REC_BATCH = 64`), online suffix-cycle loop guard, deterministic LaTeX PDA closer (including `&`/`\\` cell boundaries), `\operatorname{v e r s}` space collapsing, and `\qquad R` command-letter spacing preservation.
+
+### Measured (`2026-12-02`, `i7-10700` / 15 GB / `GTX 1070`, `YOLOWPDF_FAST_MATH=1`)
+- **Born-digital PDFs (`olmocr-all`, 1,269p, CPU):** `1269/1269` in **`0.481 s`** (**`2,637 pages/s`**, **+16.9%** vs 0.2.0 `0.562 s`), p50 `2.78 ms` (-18.2%), p95 `7.18 ms` (-28.9%), peak RAM **`24.0 MB`** (-36.6%), bit-exact score **`0.6950`**.
+- **Hard PDFs (`pdf.js`, 1,089 files, CPU):** `830/1089` in **`0.709 s`** (**`1,170 files/s`**), peak `100.9 MB`, 0 panics.
+- **OCR CPU & GPU (`olmocr-scans`, 134p / 1,118 tests, 0 fallbacks, 0 errors):**
+  - `yolowpdf-ocr-gpu` (`v2` text): `32.9 s` (**`4.072 p/s`**, **+41.4%** vs 0.2.0 `46.5 s`), score `0.3897` (**= CPU exact**).
+  - `yolowpdf-ocr` (`v2` CPU text): `105.4 s` (`1.271 p/s`, `599 MB`), score `0.3897`.
+  - `yolowpdf-ocr-math-gpu` (`v2` Full): **`125.2 s`** (**`1.070 p/s`**, **2.94× faster** than 0.2.0 `367.7 s`, 99.7% GPU util), score `0.4799` (**= CPU exact**).
+  - `yolowpdf-ocr-math` (`v2` CPU Full): **`248.2 s`** (**`0.540 p/s`**, **1.56× faster** than 0.2.0 `388.4 s`, `712 MB`), score `0.4799`.
+  - `yolowpdf-ocr-v4-gpu` (`v4` text): `228.6 s` (`0.586 p/s`, 99.6% GPU util), score **`0.3954`** (`old_scans 0.1863`).
+  - `yolowpdf-ocr-v4-math-gpu` (`v4` Full, 721M): `475.3 s` (`5.0 GB` VRAM, 0 fallbacks), score **`0.4660`** (`old_scans 0.1863` with zero plain-text degradation, `1` FP box across 98 pages vs `600` in v2).
+  - `yolowpdf-ocr-v1-math-gpu` (Upstream Paddle 892 MB): **`234.0 s`** (**3.77× faster** than 0.2.0 `882.4 s`), score **`0.5435`**.
+
 ## 0.2.1
 
 ### PDF Core (`yolowpdf`)

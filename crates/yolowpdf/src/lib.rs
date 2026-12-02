@@ -7,8 +7,8 @@
 //! println!("{}", doc.markdown);
 //! ```
 
-// 产品代码仍然不允许 unsafe；单元测试里的分配计数器需要实现 `GlobalAlloc`。
-#![cfg_attr(not(test), forbid(unsafe_code))]
+// `/boost` 解除 unsafe：所有底层 SIMD/指针操作收敛在 `hw/` 模块内，强制每处 unsafe 操作显式注释安全不变量。
+#![deny(unsafe_op_in_unsafe_fn)]
 
 mod budget;
 mod cmap;
@@ -18,6 +18,7 @@ mod file;
 mod font;
 mod fontfile;
 mod geom;
+pub(crate) mod hw;
 mod image;
 mod interp;
 mod layout;

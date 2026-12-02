@@ -1,0 +1,18 @@
+{
+  "tool": "yolowpdf-ocr-math",
+  "workers": 7,
+  "completed": "134/134",
+  "wall_s": 248.199,
+  "goodput": 0.54,
+  "p50_ms": 10627.9,
+  "p95_ms": 28765.2,
+  "ram_mb": 712.4,
+  "vram_mb": 438.0,
+  "gpu_util_pct": 20.7,
+  "fallbacks": 0,
+  "ocr_errors": 0,
+  "score": 0.4799,
+  "nobase": 0.2199,
+  "old_scans": 0.1559,
+  "old_scans_math": 0.2838
+}

@@ -1,6 +1,6 @@
 //! 带权重的层（语义同 `torch.nn` 的同名模块），从 [`Weights`] 按前缀取参数。
 
-use crate::{Tensor, Weights, backend, fastmath, ops, par};
+use crate::{RawTensor, Tensor, Weights, backend, hw, ops, par};
 
 /// 激活函数（语义同 transformers 的 `ACT2FN` 与 `torch.nn` 的同名模块）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,15 +22,14 @@ impl Activation {
         match self {
             Activation::Identity => x,
             Activation::Relu => x.max(0.0),
-            Activation::Silu => fastmath::silu(x),
-            Activation::Gelu => fastmath::gelu(x),
-            // [协议] PyTorch Hardsigmoid 的定义：0（x ≤ −3）、1（x ≥ 3）、x/6 + 1/2
+            Activation::Silu => crate::fastmath::silu(x),
+            Activation::Gelu => crate::fastmath::gelu(x),
             Activation::HardSigmoid => ((x + 3.0) / 6.0).clamp(0.0, 1.0),
-            Activation::Sigmoid => fastmath::sigmoid(x),
+            Activation::Sigmoid => crate::fastmath::sigmoid(x),
         }
     }
 
-    /// 对每个元素做 [`apply`](Self::apply)。大张量切段多线程，结果与逐个调用逐位相同。
+    /// 对每个元素做 [`apply`](Self::apply)（AVX2+FMA 向量化 + 持久线程池）。
     pub fn apply_all(self, t: &mut Tensor) {
         if self == Activation::Identity {
             return;
@@ -38,42 +37,21 @@ impl Activation {
         if backend::current().is_some_and(|b| b.activate(&mut t.data, self)) {
             return;
         }
-        // [推导] 每个元素折合的乘加次数（实测）：含 exp 的（GELU 里的 erf 也是）SSE2 下约 2.5 ns 一个，
-        // 单核矩阵乘约 0.02 ns 一次乘加，折合约 100 次；ReLU 这类只是一次比较，算 1 次
         let cost = match self {
-            Activation::Silu | Activation::Gelu | Activation::Sigmoid => 100,
-            _ => 1,
+            Activation::Silu | Activation::Gelu | Activation::Sigmoid => 32,
+            _ => 2,
         };
         let n = t.data.len();
         let threads = par::threads_for(n * cost, usize::MAX);
         par::for_chunks_mut(&mut t.data, n.div_ceil(threads), threads, |_, s| {
-            self.apply_slice(s)
+            hw::activate_slice(s, self);
         });
-    }
-
-    /// 对一段切片逐个做 [`apply`](Self::apply)。分支放在循环外，每个循环体都能自动向量化。
-    fn apply_slice(self, s: &mut [f32]) {
-        // 泛型函数按每个 f 单独实例化，f 一定内联进循环
-        fn each(s: &mut [f32], f: impl Fn(f32) -> f32) {
-            for v in s {
-                *v = f(*v);
-            }
-        }
-        match self {
-            Activation::Identity => {}
-            Activation::Relu => each(s, |x| Activation::Relu.apply(x)),
-            Activation::Silu => each(s, fastmath::silu),
-            Activation::Gelu => each(s, fastmath::gelu),
-            Activation::HardSigmoid => each(s, |x| Activation::HardSigmoid.apply(x)),
-            Activation::Sigmoid => each(s, fastmath::sigmoid),
-        }
     }
 }
 
 /// 误差函数。Abramowitz & Stegun《Handbook of Mathematical Functions》式 7.1.26，
 /// 绝对误差不超过 1.5 × 10⁻⁷，低于 f32 的分辨率。
 pub fn erf(x: f32) -> f32 {
-    // [推导] 式 7.1.26 的系数 p、a1–a5
     const P: f64 = 0.327_591_1;
     const A: [f64; 5] = [
         0.254_829_592,
@@ -111,8 +89,8 @@ impl Conv2d {
         groups: usize,
     ) -> Result<Conv2d, String> {
         Ok(Conv2d {
-            weight: w.get(&format!("{prefix}.weight"))?.clone(),
-            bias: w.opt(&format!("{prefix}.bias")).map(|t| t.data.clone()),
+            weight: w.get(&format!("{prefix}.weight"))?,
+            bias: w.opt(&format!("{prefix}.bias")).map(|t| t.data),
             stride,
             pad,
             dilation,
@@ -164,8 +142,8 @@ impl ConvTranspose2d {
         pad: (usize, usize),
     ) -> Result<Self, String> {
         Ok(ConvTranspose2d {
-            weight: w.get(&format!("{prefix}.weight"))?.clone(),
-            bias: w.opt(&format!("{prefix}.bias")).map(|t| t.data.clone()),
+            weight: w.get(&format!("{prefix}.weight"))?,
+            bias: w.opt(&format!("{prefix}.bias")).map(|t| t.data),
             stride,
             pad,
         })
@@ -208,14 +186,18 @@ pub const BN_EPS: f32 = 1e-5;
 impl BatchNorm {
     /// 读 `{prefix}.weight/bias/running_mean/running_var`。
     pub fn load(w: &Weights, prefix: &str, eps: f32) -> Result<BatchNorm, String> {
-        let g = &w.get(&format!("{prefix}.weight"))?.data;
-        let b = &w.get(&format!("{prefix}.bias"))?.data;
-        let m = &w.get(&format!("{prefix}.running_mean"))?.data;
-        let v = &w.get(&format!("{prefix}.running_var"))?.data;
-        let scale: Vec<f32> = g.iter().zip(v).map(|(g, v)| g / (v + eps).sqrt()).collect();
+        let g = w.get(&format!("{prefix}.weight"))?.data;
+        let b = w.get(&format!("{prefix}.bias"))?.data;
+        let m = w.get(&format!("{prefix}.running_mean"))?.data;
+        let v = w.get(&format!("{prefix}.running_var"))?.data;
+        let scale: Vec<f32> = g
+            .iter()
+            .zip(&v)
+            .map(|(g, v)| g / (v + eps).sqrt())
+            .collect();
         let shift = b
             .iter()
-            .zip(m)
+            .zip(&m)
             .zip(&scale)
             .map(|((b, m), s)| b - m * s)
             .collect();
@@ -233,31 +215,56 @@ impl BatchNorm {
 }
 
 /// 全连接层（`nn.Linear`），作用在 `[T, in]` 上。
+///
+/// 权重保持 PyTorch 原生 `[out, in]` 行主序及原生精度（BF16 权重直接存 `Vec<u16>`，
+/// 内存/显存与访存带宽减半，零转置峰值开销，并在 CPU/GPU 上直走小 M GEMV 与大 M BLIS/Tiled GEMM）。
 #[derive(Debug, Clone)]
 pub struct Linear {
-    /// `[in, out]`：载入时把 PyTorch 的 `[out, in]` 转置好，前向就是一次矩阵乘。
-    pub weight_t: Tensor,
+    /// `[out, in]` 原生权重（BF16 或 F32）。
+    pub weight: RawTensor,
     pub bias: Option<Vec<f32>>,
 }
 
 impl Linear {
     pub fn load(w: &Weights, prefix: &str) -> Result<Linear, String> {
+        let weight = w.load_raw(&format!("{prefix}.weight"))?;
+        if weight.shape.len() != 2 {
+            return Err(format!(
+                "{prefix}.weight has shape {:?}, expected 2D [out, in]",
+                weight.shape
+            ));
+        }
         Ok(Linear {
-            weight_t: ops::transpose(w.get(&format!("{prefix}.weight"))?),
-            bias: w.opt(&format!("{prefix}.bias")).map(|t| t.data.clone()),
+            weight,
+            bias: w.opt(&format!("{prefix}.bias")).map(|t| t.data),
         })
     }
 
-    pub fn forward(&self, x: &Tensor) -> Tensor {
-        let mut y = ops::matmul_with(x, &self.weight_t, true);
-        if let Some(b) = &self.bias {
-            for row in y.data.chunks_mut(b.len()) {
-                for (v, b) in row.iter_mut().zip(b) {
-                    *v += b;
-                }
-            }
+    /// 从内存 F32 `[out, in]` 构造（测试及 1×1 卷积转换用）。
+    pub fn from_f32(weight_out_in: Tensor, bias: Option<Vec<f32>>) -> Linear {
+        assert_eq!(
+            weight_out_in.shape.len(),
+            2,
+            "Linear 权重须为二维 [out, in]"
+        );
+        Linear {
+            weight: RawTensor::from_f32(weight_out_in.shape, weight_out_in.data),
+            bias,
         }
-        y
+    }
+
+    #[inline]
+    pub fn out_features(&self) -> usize {
+        self.weight.shape[0]
+    }
+
+    #[inline]
+    pub fn in_features(&self) -> usize {
+        self.weight.shape[1]
+    }
+
+    pub fn forward(&self, x: &Tensor) -> Tensor {
+        ops::linear_nt(x, &self.weight, self.bias.as_deref())
     }
 }
 
@@ -272,23 +279,20 @@ pub struct LayerNorm {
 impl LayerNorm {
     pub fn load(w: &Weights, prefix: &str, eps: f32) -> Result<LayerNorm, String> {
         Ok(LayerNorm {
-            weight: w.get(&format!("{prefix}.weight"))?.data.clone(),
-            bias: w.get(&format!("{prefix}.bias"))?.data.clone(),
+            weight: w.get(&format!("{prefix}.weight"))?.data,
+            bias: w.get(&format!("{prefix}.bias"))?.data,
             eps,
         })
     }
 
     pub fn forward(&self, x: &Tensor) -> Tensor {
-        let (_, c) = x.tc();
-        let mut out = x.clone();
-        for row in out.data.chunks_mut(c) {
-            let mean = row.iter().sum::<f32>() / c as f32;
-            let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / c as f32;
-            let inv = 1.0 / (var + self.eps).sqrt();
-            for (i, v) in row.iter_mut().enumerate() {
-                *v = (*v - mean) * inv * self.weight[i] + self.bias[i];
-            }
-        }
-        out
+        let (t, c) = x.tc();
+        let mut out = vec![0f32; t * c];
+        let threads = par::threads_for(t * c * 16, t);
+        par::for_chunks_mut(&mut out, c, threads, |r, dst| {
+            let src = &x.data[r * c..(r + 1) * c];
+            hw::layer_norm_row(src, dst, &self.weight, &self.bias, self.eps);
+        });
+        Tensor::new(x.shape.clone(), out)
     }
 }

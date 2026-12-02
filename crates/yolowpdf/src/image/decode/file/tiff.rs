@@ -197,15 +197,17 @@ fn join_jpeg(tables: &[u32], strip: &[u8]) -> Vec<u8> {
 }
 
 fn inflate_strip(raw: &[u8], compression: u32, limit: usize) -> Result<Vec<u8>, String> {
-    use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit as zlib;
     match compression {
         1 => Ok(raw.to_vec()),
         5 => Ok(lzw::decode(raw, 8, Order::Msb, limit)),
-        8 | 32946 => match zlib(raw, limit) {
-            Ok(v) => Ok(v),
-            Err(e) if !e.output.is_empty() => Ok(e.output),
-            Err(_) => Err("TIFF strip data is corrupt".into()),
-        },
+        8 | 32946 => {
+            let out = crate::hw::inflate::inflate_pdf(raw, limit, true)
+                .map_err(|_| "TIFF strip data is corrupt".to_owned())?;
+            if out.is_empty() && !raw.is_empty() {
+                return Err("TIFF strip data is corrupt".into());
+            }
+            Ok(out)
+        }
         32773 => Ok(packbits(raw, limit)),
         other => Err(format!("TIFF compression {other} is not supported")),
     }

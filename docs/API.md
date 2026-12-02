@@ -48,7 +48,7 @@ pub trait PageOcr: Send + Sync + Debug {
 
 `yolowpdf_ocr::pdf::PdfOcr` implements it, with two entry points:
 
-1. **Managed cache & tier routing** (recommended — defaults to the MIT `ModelSuite::Yolow` BF16 suite, with `Quality::{Auto, Fast, Accurate}`, `RecScript::{Multi, Latin}`, and optional `ModelSuite::Paddle` upstream compatibility):
+1. **Managed cache & tier routing** (recommended — defaults to the open-source `ModelSuite::Yolow` BF16 suite, routing `Quality::Fast` → `YolowOCR-Suite v2`, `Quality::Accurate` → full `YolowOCR-Suite v4`, and `Quality::Auto` → `v4` when GPU free VRAM ≥ 2.5 GiB else `v2`, with `RecScript::{Multi, Latin}` and optional `ModelSuite::Paddle` upstream compatibility):
 
 ```rust
 use yolowpdf_ocr::{Device, ModelSuite, Quality, RecScript};
@@ -64,28 +64,31 @@ let choice = cfg.selected_models(); // unified { det, rec, layout, formula }
 let engine = PdfOcr::new(cfg);
 ```
 
-2. **Explicit local directories** (benchmarking or custom fine-tuned weights such as `rec_v3_large` / `formula_v3_pro`):
+2. **Explicit local directories** (benchmarking or custom fine-tuned weights such as `v4` / `v3` / `v2` or upstream Paddle):
 
 ```rust
 let engine = PdfOcr::from_dirs(det, rec, math_dirs, Device::Cpu)?;
 ```
 
-- `det`: text detection model directory (`det_v2`, `det_v3_large`, or PP-OCRv6 det).
-- `rec`: text recognition model directory (`rec_v2_multi`, `rec_v2_latin`, `rec_v3_large`, `rec_v3_latin_large`, or PP-OCRv6 rec).
-- `math_dirs`: optional `(layout, formula)` directories (`layout_s_v2` / `layout_l_v3` / `PP-DocLayoutV3` and `formula_v2_rect_mtp` / `formula_v3_pro` / `PP-FormulaNet_plus-L`).
-- `Device::Cpu` or `Device::Gpu { index }`; a GPU that cannot start falls back to
-  CPU and reports why.
+- `det`: text detection model directory (`det_v4_xl`, `det_v2`, `det_v3_large`, or PP-OCRv6 det).
+- `rec`: text recognition model directory (`rec_v4_ultra`, `rec_v4_latin_ultra`, `rec_v3_large`, `rec_v2_multi`, `rec_v2_latin`, or PP-OCRv6 rec).
+- `math_dirs`: optional `(layout, formula)` directories (`layout_v4_xl` / `layout_s_v2` / `PP-DocLayoutV3` and `formula_v4_ultra` / `formula_v2_rect_mtp` / `PP-FormulaNet_plus-L`).
+- `Device::Cpu` or `Device::Gpu { index }`: the CUDA backend embeds 3-tier PTX supporting all modern NVIDIA architectures (`sm_61` Pascal GTX 10, `sm_70/75` Volta/Turing RTX 20, and `sm_80/86/89/90/100/120` Ampere/Ada/Hopper/Blackwell RTX 30/40/50 with native BF16 Tensor Core MMA). A GPU that cannot start falls back to CPU and reports why.
 - `PdfOcr::engine()` exposes device status and GPU statistics after use.
 
 Models are not bundled. `crates/yolowpdf-ocr/src/models.rs` pins the Hugging Face
-repositories, revisions, file sizes and SHA-256 for the MIT-licensed
-[`YOLOW92/yolowocr-v2`](https://huggingface.co/YOLOW92/yolowocr-v2) BF16 suite
-(`V2_DET`, `V2_REC_MULTI`, `V2_REC_LATIN`, `V2_LAYOUT`, `V2_FORMULA`),
-[`YOLOW92/yolowocr-v3`](https://huggingface.co/YOLOW92/yolowocr-v3) (`V3_REC_MULTI`,
-`V3_REC_LATIN` used by `Quality::Accurate`, plus mid-schedule preview checkpoints
-`V3_DET`, `V3_LAYOUT`, `V3_FORMULA`), and upstream PP-OCRv6 small/medium,
-PP-DocLayoutV3 and PP-FormulaNet_plus-L. `ModelChoice::models(formulas)` returns
-the exact list of models required for downloading and SHA-256 verification.
+repositories, revisions, file sizes and SHA-256 for
+[`YOLOW92/yolowocr-v4`](https://huggingface.co/YOLOW92/yolowocr-v4) (Apache-2.0,
+`V4_DET`, `V4_REC_MULTI`, `V4_REC_LATIN`, `V4_LAYOUT`, `V4_FORMULA`, used by
+`Quality::Accurate`),
+[`YOLOW92/yolowocr-v2`](https://huggingface.co/YOLOW92/yolowocr-v2) (MIT,
+`V2_DET`, `V2_REC_MULTI`, `V2_REC_LATIN`, `V2_LAYOUT`, `V2_FORMULA`, used by
+`Quality::Fast`),
+[`YOLOW92/yolowocr-v3`](https://huggingface.co/YOLOW92/yolowocr-v3) (MIT,
+`V3_REC_MULTI`, `V3_REC_LATIN`, plus preview checkpoints `V3_DET`, `V3_LAYOUT`,
+`V3_FORMULA`), and upstream PP-OCRv6 small/medium, PP-DocLayoutV3 and
+PP-FormulaNet_plus-L. `ModelChoice::models(formulas)` returns the exact list of
+models required for downloading and SHA-256 verification.
 
 Concurrency is document-level: one `extract_with` call processes one document;
 run multiple calls on multiple threads/processes for throughput. The OCR engine

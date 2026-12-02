@@ -2,11 +2,13 @@
 //! 修正参考框。类别头、框头与编码器的 `enc_score_head`、`enc_bbox_head` 共用权重（`_tied_weights_keys`，
 //! 权重文件里没有另存）。阅读顺序头（`decoder_order_head` + 全局指针）只算最后一层。逐层掩码输出不算。
 
+use yolowpdf_gpu::{BatchExec, DevTensor};
+use yolowpdf_infer::exec::Exec;
 use yolowpdf_infer::{LayerNorm, Linear, Tensor, Weights, ops};
 
 use super::config::Config;
 use super::deform::{DeformAttn, Level};
-use super::layers::{Ffn, Mlp, SelfAttention, add_norm, conv_bn, count};
+use super::layers::{Ffn, Mlp, SelfAttention, add_norm, add_norm_on, conv_bn, count};
 use super::query::{Bbox, QuerySelect, inverse_sigmoid, sigmoid};
 use crate::lcnet::ConvBn;
 
@@ -51,6 +53,27 @@ impl Layer {
         let cross = self.cross.forward(&ops::add(&h, pos), src, levels, refs);
         let h = add_norm(&h, &cross, &self.norm2);
         add_norm(&h, &self.ffn.forward(&h), &self.norm3)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        x: &DevTensor<'c, 'g>,
+        pos: &DevTensor<'c, 'g>,
+        src: &DevTensor<'c, 'g>,
+        levels_dev: &DevTensor<'c, 'g>,
+        refs_dev: &DevTensor<'c, 'g>,
+        nl: usize,
+    ) -> DevTensor<'c, 'g> {
+        let h = add_norm_on(e, x, &self.attn.forward_on(e, x, pos), &self.norm1);
+        let hp = e.add(&h, pos);
+        let cross = self
+            .cross
+            .forward_gpu(e, &hp, src, levels_dev, refs_dev, nl);
+        drop(hp);
+        let h = add_norm_on(e, &h, &cross, &self.norm2);
+        add_norm_on(e, &h, &self.ffn.forward_on(e, &h), &self.norm3)
     }
 }
 
@@ -157,6 +180,61 @@ impl Decoder {
             boxes: refs,
             order,
         }
+    }
+
+    /// 显存驻留版解码器（输入投影、查询选取、8 层 Deformable DETR 与分类/排序头全在 GPU 执行）。
+    pub fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        feats: &[DevTensor<'c, 'g>],
+        mask_feat: DevTensor<'c, 'g>,
+    ) -> Result<Raw, String> {
+        let mut levels = Vec::with_capacity(feats.len());
+        let mut seqs = Vec::with_capacity(feats.len());
+        let mut start = 0usize;
+        for (proj, f) in self.input_proj.iter().zip(feats) {
+            let x = proj.forward_on(e, f);
+            let sh = e.shape(&x);
+            let (h, w) = (sh[1], sh[2]);
+            levels.push(Level { h, w, start });
+            start += h * w;
+            seqs.push(e.chw_to_seq(&x));
+        }
+        let seq_refs: Vec<&DevTensor<'c, 'g>> = seqs.iter().collect();
+        let src = e.concat_seq(&seq_refs);
+        drop(seqs);
+
+        let lv_u32: Vec<u32> = levels
+            .iter()
+            .flat_map(|lv| [lv.h as u32, lv.w as u32, lv.start as u32])
+            .collect();
+        let levels_dev = e.upload_u32_buf(&lv_u32);
+
+        let (mut h, mut refs) = self.select.forward_gpu(e, &src, &levels, mask_feat)?;
+        let nl = levels.len();
+        for l in &self.layers {
+            let refs_flat: Vec<f32> = refs.concat();
+            let refs_dev = e.upload_raw(&refs_flat, vec![refs.len(), BOX_LEN]);
+            let pos = self.query_pos.forward_on(e, &refs_dev);
+            h = l.forward_gpu(e, &h, &pos, &src, &levels_dev, &refs_dev, nl);
+            drop((pos, refs_dev));
+            let delta = e.download(&self.bbox.forward_on(e, &h))?;
+            for (r, d) in refs.iter_mut().zip(delta.as_chunks::<BOX_LEN>().0) {
+                for (v, d) in r.iter_mut().zip(d) {
+                    *v = sigmoid(d + inverse_sigmoid(*v));
+                }
+            }
+        }
+        let q = e.layer_norm(&self.norm, &h);
+        let logits = e.download_tensor(&e.linear(&self.class, &q))?;
+        let ord_h = e.linear(&self.order_head, &q);
+        let dense = e.download_tensor(&e.linear(&self.pointer, &ord_h))?;
+        let order = pointer_logits(&dense, self.pointer_dim);
+        Ok(Raw {
+            logits,
+            boxes: refs,
+            order,
+        })
     }
 }
 

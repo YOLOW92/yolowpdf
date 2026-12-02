@@ -81,7 +81,11 @@ impl ConvBn {
         groups: usize,
         act: Activation,
     ) -> Result<ConvBn, String> {
-        let k = w.get(&format!("{p}.convolution.weight"))?.shape[2];
+        let wn = format!("{p}.convolution.weight");
+        let k = w
+            .meta(&wn)
+            .ok_or_else(|| format!("no {wn} in the weights"))?
+            .shape[2];
         let pad = (k - 1) / 2;
         let mut conv = Conv2d::load(
             w,

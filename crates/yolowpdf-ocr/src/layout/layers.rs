@@ -1,9 +1,10 @@
 //! 版面模型共用的层：卷积 + 批归一化、多层感知机、前馈层、多头自注意力、二维正弦位置编码、
 //! 双线性缩放。语义照 transformers 的 `modeling_pp_doclayout_v3.py`（Apache-2.0）里对应的模块。
 
-use yolowpdf_infer::{
-    Activation, BN_EPS, BatchNorm, Conv2d, LayerNorm, Linear, Tensor, Weights, ops,
-};
+use yolowpdf_infer::exec::{Cpu, Exec};
+#[cfg(test)]
+use yolowpdf_infer::ops;
+use yolowpdf_infer::{Activation, BN_EPS, BatchNorm, Conv2d, LayerNorm, Linear, Tensor, Weights};
 
 use crate::lcnet::ConvBn;
 
@@ -33,7 +34,11 @@ pub(crate) fn conv_layer(
     depthwise: bool,
     act: Activation,
 ) -> Result<ConvBn, String> {
-    let k = w.get(&format!("{p}.convolution.weight"))?.shape[2];
+    let wn = format!("{p}.convolution.weight");
+    let k = w
+        .meta(&wn)
+        .ok_or_else(|| format!("no {wn} in the weights"))?
+        .shape[2];
     conv_bn(
         w,
         &format!("{p}.convolution"),
@@ -52,7 +57,11 @@ pub(crate) fn conv_norm(
     stride: usize,
     act: Activation,
 ) -> Result<ConvBn, String> {
-    let k = w.get(&format!("{p}.conv.weight"))?.shape[2];
+    let wn = format!("{p}.conv.weight");
+    let k = w
+        .meta(&wn)
+        .ok_or_else(|| format!("no {wn} in the weights"))?
+        .shape[2];
     conv_bn(
         w,
         &format!("{p}.conv"),
@@ -66,7 +75,7 @@ pub(crate) fn conv_norm(
 
 /// 下标从 0 起连续存在的权重有几个（ModuleList 的长度）。
 pub(crate) fn count(w: &Weights, name: impl Fn(usize) -> String) -> usize {
-    (0..).take_while(|&i| w.opt(&name(i)).is_some()).count()
+    (0..).take_while(|&i| w.contains(&name(i))).count()
 }
 
 /// 多层感知机（`PPDocLayoutV3MLPPredictionHead`）：层间 ReLU，最后一层不加激活。
@@ -88,10 +97,14 @@ impl Mlp {
     }
 
     pub(crate) fn forward(&self, x: &Tensor) -> Tensor {
-        let mut h = self.layers[0].forward(x);
+        self.forward_on(&Cpu, x)
+    }
+
+    pub(crate) fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
+        let mut h = e.linear(&self.layers[0], x);
         for l in &self.layers[1..] {
-            Activation::Relu.apply_all(&mut h);
-            h = l.forward(&h);
+            e.act(Activation::Relu, &mut h);
+            h = e.linear(l, &h);
         }
         h
     }
@@ -115,15 +128,23 @@ impl Ffn {
     }
 
     pub(crate) fn forward(&self, x: &Tensor) -> Tensor {
-        let mut h = self.fc1.forward(x);
-        self.act.apply_all(&mut h);
-        self.fc2.forward(&h)
+        self.forward_on(&Cpu, x)
+    }
+
+    pub(crate) fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
+        let mut h = e.linear(&self.fc1, x);
+        e.act(self.act, &mut h);
+        e.linear(&self.fc2, &h)
     }
 }
 
 /// 残差 + 层归一化（后归一化）：`norm(x + y)`。
 pub(crate) fn add_norm(x: &Tensor, y: &Tensor, norm: &LayerNorm) -> Tensor {
-    norm.forward(&ops::add(x, y))
+    add_norm_on(&Cpu, x, y, norm)
+}
+
+pub(crate) fn add_norm_on<E: Exec>(e: &E, x: &E::T, y: &E::T, norm: &LayerNorm) -> E::T {
+    e.layer_norm(norm, &e.add(x, y))
 }
 
 /// 多头自注意力（`PPDocLayoutV3SelfAttention`）：位置编码只加在 Q、K 上，V 不加。
@@ -149,18 +170,21 @@ impl SelfAttention {
     }
 
     pub(crate) fn forward(&self, x: &Tensor, pos: &Tensor) -> Tensor {
-        let qk = ops::add(x, pos);
-        let out = attention(
-            &self.q.forward(&qk),
-            &self.k.forward(&qk),
-            &self.v.forward(x),
-            self.heads,
-        );
-        self.o.forward(&out)
+        self.forward_on(&Cpu, x, pos)
+    }
+
+    pub(crate) fn forward_on<E: Exec>(&self, e: &E, x: &E::T, pos: &E::T) -> E::T {
+        let qk = e.add(x, pos);
+        let q = e.linear(&self.q, &qk);
+        let k = e.linear(&self.k, &qk);
+        let v = e.linear(&self.v, x);
+        let out = e.attention_qkv(&q, &k, &v, self.heads);
+        e.linear(&self.o, &out)
     }
 }
 
 /// 取 `[T, C]` 的 `[at, at + n)` 列，结果 `[T, n]`。
+#[cfg(test)]
 fn columns(x: &Tensor, at: usize, n: usize) -> Tensor {
     let (t, c) = x.tc();
     let mut data = Vec::with_capacity(t * n);
@@ -171,6 +195,7 @@ fn columns(x: &Tensor, at: usize, n: usize) -> Tensor {
 }
 
 /// 缩放点积注意力，分 `heads` 个头：softmax(Q·Kᵀ / √d)·V，各头结果按列拼回 `[T, C]`。
+#[cfg(test)]
 pub(crate) fn attention(q: &Tensor, k: &Tensor, v: &Tensor, heads: usize) -> Tensor {
     let (t, c) = q.tc();
     let d = c / heads;
@@ -213,6 +238,7 @@ pub(crate) fn sine_pos_2d(h: usize, w: usize, dim: usize, temperature: f64) -> T
 }
 
 /// 一个输出坐标的双线性抽头：(左下标, 右下标, 右边的权重)。
+#[cfg(test)]
 fn bilinear_taps(input: usize, output: usize) -> Vec<(usize, usize, f32)> {
     let scale = input as f32 / output as f32;
     (0..output)
@@ -226,6 +252,7 @@ fn bilinear_taps(input: usize, output: usize) -> Vec<(usize, usize, f32)> {
 }
 
 /// 双线性缩放（`F.interpolate(mode="bilinear", align_corners=False)`，不抗锯齿）。
+#[cfg(test)]
 pub(crate) fn resize_bilinear(x: &Tensor, oh: usize, ow: usize) -> Tensor {
     let (c, h, w) = x.chw();
     if (h, w) == (oh, ow) {

@@ -2,6 +2,8 @@
 //! 每层特征图上按预测的偏移采几个点，按预测的权重加权求和。采样语义同
 //! `F.grid_sample(mode="bilinear", padding_mode="zeros", align_corners=False)`。
 
+use yolowpdf_gpu::{BatchExec, DevTensor};
+use yolowpdf_infer::exec::Exec;
 use yolowpdf_infer::{Linear, Tensor, Weights, ops};
 
 use super::query::Bbox;
@@ -119,6 +121,38 @@ impl DeformAttn {
             }
         }
         self.output.forward(&Tensor::new(vec![q, c], out))
+    }
+
+    /// 显存驻留版多尺度可变形注意力（全在 GPU 完成投影、Softmax 与双线性采样）。
+    pub(crate) fn forward_gpu<'c, 'g>(
+        &self,
+        e: &BatchExec<'c, 'g>,
+        query: &DevTensor<'c, 'g>,
+        src: &DevTensor<'c, 'g>,
+        levels_dev: &DevTensor<'c, 'g>,
+        refs_dev: &DevTensor<'c, 'g>,
+        nl: usize,
+    ) -> DevTensor<'c, 'g> {
+        let qsh = e.shape(query);
+        let (q, c) = (qsh[0], qsh[1]);
+        let lp = nl * self.points;
+        let value = e.linear(&self.value, src);
+        let off = e.linear(&self.offsets, query);
+        let mut aw = e.linear(&self.weights, query);
+        e.softmax_rows_dev(&mut aw, q * self.heads, lp);
+        let out = e.deform_attn_dev(
+            &value,
+            &off,
+            &aw,
+            refs_dev,
+            levels_dev,
+            q,
+            c,
+            self.heads,
+            nl,
+            self.points,
+        );
+        e.linear(&self.output, &out)
     }
 }
 

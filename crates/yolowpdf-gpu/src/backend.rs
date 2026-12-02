@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use yolowpdf_infer::backend::Backend;
-use yolowpdf_infer::{Activation, Tensor, ops};
+use yolowpdf_infer::{Activation, RawTensor, Tensor, WeightData, ops};
 
 use crate::exec::Ctx;
 use crate::ops::ConvShape;
@@ -95,6 +95,16 @@ fn content_hash(data: &[f32]) -> u64 {
     h
 }
 
+fn content_hash_u16(data: &[u16]) -> u64 {
+    // 最高位加盐区分 F32 与 BF16，避免碰巧同哈希冲突
+    let mut h = (data.len() as u64) ^ 0xbf16_0000_0000_0000;
+    for &v in data {
+        h = (h ^ u64::from(v)).wrapping_mul(HASH_MUL);
+        h ^= h >> 29;
+    }
+    h
+}
+
 /// 透明分流的后端。
 pub struct GpuBackend {
     worker: SharedWorker,
@@ -163,6 +173,18 @@ impl<'g> Ctx<'g> {
         Ok(p)
     }
 
+    /// 按内容哈希取 BF16 权重的设备地址，不在显存就按半体积传上去。
+    fn hashed_weight_u16(&self, data: &[u16], hash: u64) -> Result<u64, String> {
+        if let Some(b) = self.hashed.borrow().get(&hash) {
+            return Ok(b.ptr());
+        }
+        let b = self.upload_u16_or_trim(data)?;
+        let p = b.ptr();
+        self.count_weight_bytes(data.len() as u64 * 2);
+        self.hashed.borrow_mut().insert(hash, b);
+        Ok(p)
+    }
+
     /// 借一块临时缓冲交给 `f`，用完还回池。
     fn with_temp<R>(
         &self,
@@ -205,6 +227,48 @@ impl Backend for GpuBackend {
                     run(db.ptr())
                 }),
             }
+        })
+    }
+
+    fn linear_nt(&self, x: &Tensor, w: &RawTensor, bias: Option<&[f32]>) -> Option<Vec<f32>> {
+        let (m, k) = x.tc();
+        let (n, kw) = w.tc();
+        assert_eq!(k, kw, "linear_nt 内维不同");
+        if !self.costs.gemm_on_gpu((m, n, k), true) {
+            return None;
+        }
+        let hw = match &w.data {
+            WeightData::F32(v) => content_hash(v),
+            WeightData::Bf16(v) => content_hash_u16(v),
+        };
+        let hb = bias.map(content_hash);
+        self.run(move |ctx: &Ctx<'_>| {
+            let (wp, is_bf16) = match &w.data {
+                WeightData::F32(v) => (ctx.hashed_weight(v, hw)?, false),
+                WeightData::Bf16(v) => (ctx.hashed_weight_u16(v, hw)?, true),
+            };
+            let bp = match (bias, hb) {
+                (Some(b), Some(h)) => Some(ctx.hashed_weight(b, h)?),
+                _ => None,
+            };
+            ctx.with_temp(m * k, |da| {
+                da.write_prefix(&x.data)?;
+                ctx.with_temp(m * n, |dc| {
+                    ctx.gpu.linear_nt_raw(
+                        da.ptr(),
+                        wp,
+                        is_bf16,
+                        bp,
+                        dc.ptr(),
+                        (m, n, k),
+                        1,
+                        (0, 0),
+                    )?;
+                    let mut out = vec![0f32; m * n];
+                    dc.read_prefix(&mut out)?;
+                    Ok(out)
+                })
+            })
         })
     }
 

@@ -41,6 +41,31 @@ impl Gpu {
         buf.copy_from_host(data)?;
         Ok(buf)
     }
+
+    /// 分配最小 4 字节对齐显存并拷入 BF16（`u16`）权重数组（显存减半）。
+    pub fn upload_u16(&self, data: &[u16]) -> Result<DeviceBuffer<'_>, String> {
+        let f32_len = data.len().div_ceil(2);
+        let buf = self.alloc(f32_len)?;
+        if !data.is_empty() {
+            self.bind()?;
+            let r = unsafe {
+                (self.drv.memcpy_htod)(
+                    buf.ptr,
+                    data.as_ptr() as *const c_void,
+                    std::mem::size_of_val(data),
+                )
+            };
+            self.drv.check(r, "cuMemcpyHtoD(u16)")?;
+        }
+        Ok(buf)
+    }
+
+    /// 分配显存并拷入 `u32` 数组。
+    pub fn upload_u32(&self, data: &[u32]) -> Result<DeviceBuffer<'_>, String> {
+        let buf = self.alloc(data.len())?;
+        buf.write_u32_prefix(data)?;
+        Ok(buf)
+    }
 }
 
 impl<'g> DeviceBuffer<'g> {
@@ -110,6 +135,42 @@ impl<'g> DeviceBuffer<'g> {
             )
         };
         g.drv.check(r, "cuMemcpyHtoD")
+    }
+
+    /// 把 `data` 拷到开头（`u32`）。
+    pub(crate) fn write_u32_prefix(&self, data: &[u32]) -> Result<(), String> {
+        assert!(data.len() <= self.len, "拷入长度超过显存长度");
+        if data.is_empty() {
+            return Ok(());
+        }
+        let g = self.gpu;
+        g.bind()?;
+        let r = unsafe {
+            (g.drv.memcpy_htod)(
+                self.ptr,
+                data.as_ptr() as *const c_void,
+                std::mem::size_of_val(data),
+            )
+        };
+        g.drv.check(r, "cuMemcpyHtoD(u32)")
+    }
+
+    /// 从开头拷回 `out.len()` 个 `u32`。
+    pub(crate) fn read_u32_prefix(&self, out: &mut [u32]) -> Result<(), String> {
+        assert!(out.len() <= self.len, "拷回长度超过显存长度");
+        if out.is_empty() {
+            return Ok(());
+        }
+        let g = self.gpu;
+        g.bind()?;
+        let r = unsafe {
+            (g.drv.memcpy_dtoh)(
+                out.as_mut_ptr() as *mut c_void,
+                self.ptr,
+                std::mem::size_of_val(out),
+            )
+        };
+        g.drv.check(r, "cuMemcpyDtoH(u32)")
     }
 
     /// 从开头拷回 `out.len()` 个元素。默认流上同步执行：之前提交的内核先跑完。

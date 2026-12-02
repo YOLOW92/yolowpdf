@@ -1,5 +1,5 @@
 //! 矩阵乘的微内核：把打包好的 A 条（kc×MR）与 B 条（kc×NR）相乘，加到 C 的 MR×NR 块上。
-//! x86_64 上运行时检测到 AVX2 + FMA 就用手写内核，否则走可自动向量化的通用内核。
+//! x86_64 上运行时检测到 AVX2 + FMA 就用 4× 展开 + 软件预取的手写微内核，否则走通用内核。
 
 use std::sync::OnceLock;
 
@@ -10,9 +10,6 @@ pub(crate) const NR: usize = 16;
 
 /// 微内核：`(kc, a, b, c, ldc, mr, nr)`，`a` 是打包好的 kc×MR、`b` 是打包好的 kc×NR，
 /// 把乘积加到 C 左上 mr×nr 的位置。
-///
-/// 调用约定（各实现的 Safety）：`a`、`b` 各有 kc×MR、kc×NR 个可读元素；`c` 起的 mr 行
-/// （行距 ldc）、每行 nr 个元素已初始化、可写，且无人并发访问；mr ≤ MR、nr ≤ NR。
 pub(crate) type Kernel = unsafe fn(usize, *const f32, *const f32, *mut f32, usize, usize, usize);
 
 /// 本机可用的最快内核（只检测一次）。
@@ -30,7 +27,6 @@ pub(crate) fn best() -> Kernel {
 /// 本机能跑的全部内核（测试逐一对照用）。
 #[cfg(test)]
 pub(crate) fn all() -> Vec<Kernel> {
-    // 只有 x86_64 才往里加
     #[allow(unused_mut)]
     let mut v: Vec<Kernel> = vec![generic];
     #[cfg(target_arch = "x86_64")]
@@ -53,7 +49,7 @@ unsafe fn generic(
     mr: usize,
     nr: usize,
 ) {
-    // SAFETY：长度由调用约定保证
+    // SAFETY: 长度由调用约定保证
     let (a, b) = unsafe {
         (
             std::slice::from_raw_parts(a, kc * MR),
@@ -70,7 +66,7 @@ unsafe fn generic(
     }
     for (i, row) in acc.iter().enumerate().take(mr) {
         for (j, &v) in row.iter().enumerate().take(nr) {
-            // SAFETY：i < mr、j < nr，在调用约定保证的范围里
+            // SAFETY: i < mr、j < nr，在调用约定保证的范围里
             unsafe { *c.add(i * ldc + j) += v };
         }
     }
@@ -81,7 +77,7 @@ mod avx2 {
     use super::{MR, NR};
     use std::arch::x86_64::*;
 
-    /// AVX2 + FMA 的 6×16 内核。
+    /// AVX2 + FMA 的 6×16 内核（4× K-循环展开 + 预取）。
     ///
     /// # Safety
     /// 见 [`super::Kernel`] 的调用约定；另需 CPU 支持 avx2、fma（由 [`super::best`] 检测）。
@@ -95,23 +91,64 @@ mod avx2 {
         mr: usize,
         nr: usize,
     ) {
-        // [协议] 一个 ymm 装 8 个 f32；每行 NR = 16 个数用两个
         const V: usize = 8;
-        let mut acc = [_mm256_setzero_ps(); 2 * MR];
+        let mut c00 = _mm256_setzero_ps();
+        let mut c01 = _mm256_setzero_ps();
+        let mut c10 = _mm256_setzero_ps();
+        let mut c11 = _mm256_setzero_ps();
+        let mut c20 = _mm256_setzero_ps();
+        let mut c21 = _mm256_setzero_ps();
+        let mut c30 = _mm256_setzero_ps();
+        let mut c31 = _mm256_setzero_ps();
+        let mut c40 = _mm256_setzero_ps();
+        let mut c41 = _mm256_setzero_ps();
+        let mut c50 = _mm256_setzero_ps();
+        let mut c51 = _mm256_setzero_ps();
+
         let (mut a, mut b) = (a, b);
-        // SAFETY：读写范围见调用约定；指针每轮前移一行打包数据，共 kc 轮
-        unsafe {
-            for _ in 0..kc {
+        macro_rules! step {
+            () => {
                 let b0 = _mm256_loadu_ps(b);
                 let b1 = _mm256_loadu_ps(b.add(V));
-                for i in 0..MR {
-                    let ai = _mm256_set1_ps(*a.add(i));
-                    acc[2 * i] = _mm256_fmadd_ps(ai, b0, acc[2 * i]);
-                    acc[2 * i + 1] = _mm256_fmadd_ps(ai, b1, acc[2 * i + 1]);
-                }
+                let a0 = _mm256_broadcast_ss(&*a);
+                c00 = _mm256_fmadd_ps(a0, b0, c00);
+                c01 = _mm256_fmadd_ps(a0, b1, c01);
+                let a1 = _mm256_broadcast_ss(&*a.add(1));
+                c10 = _mm256_fmadd_ps(a1, b0, c10);
+                c11 = _mm256_fmadd_ps(a1, b1, c11);
+                let a2 = _mm256_broadcast_ss(&*a.add(2));
+                c20 = _mm256_fmadd_ps(a2, b0, c20);
+                c21 = _mm256_fmadd_ps(a2, b1, c21);
+                let a3 = _mm256_broadcast_ss(&*a.add(3));
+                c30 = _mm256_fmadd_ps(a3, b0, c30);
+                c31 = _mm256_fmadd_ps(a3, b1, c31);
+                let a4 = _mm256_broadcast_ss(&*a.add(4));
+                c40 = _mm256_fmadd_ps(a4, b0, c40);
+                c41 = _mm256_fmadd_ps(a4, b1, c41);
+                let a5 = _mm256_broadcast_ss(&*a.add(5));
+                c50 = _mm256_fmadd_ps(a5, b0, c50);
+                c51 = _mm256_fmadd_ps(a5, b1, c51);
                 a = a.add(MR);
                 b = b.add(NR);
+            };
+        }
+
+        // SAFETY: 读写范围见调用约定；4× 展开配精确余数循环，无越界读。
+        unsafe {
+            let mut rem = kc;
+            while rem >= 4 {
+                _mm_prefetch(b.add(8 * NR) as *const i8, _MM_HINT_T0);
+                step!();
+                step!();
+                step!();
+                step!();
+                rem -= 4;
             }
+            while rem > 0 {
+                step!();
+                rem -= 1;
+            }
+            let acc = [c00, c01, c10, c11, c20, c21, c30, c31, c40, c41, c50, c51];
             if mr == MR && nr == NR {
                 for i in 0..MR {
                     let r = c.add(i * ldc);

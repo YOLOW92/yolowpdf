@@ -10,7 +10,7 @@ mod reference;
 #[cfg(test)]
 mod tests;
 
-use crate::{Tensor, backend, par};
+use crate::{RawTensor, Tensor, backend, hw, par};
 
 /// 二维卷积（`F.conv2d`）。`x` 是 `[C, H, W]`，`w` 是 `[O, C/groups, kh, kw]`；
 /// `pad` 是上下、左右各补的 0，`stride`、`dilation` 按 (行, 列)。
@@ -160,9 +160,7 @@ pub fn scale_channels(x: &mut Tensor, s: &[f32]) {
     let (c, h, w) = x.chw();
     assert_eq!(c, s.len());
     for (ch, &k) in s.iter().enumerate() {
-        for v in &mut x.data[ch * h * w..(ch + 1) * h * w] {
-            *v *= k;
-        }
+        hw::scale_slice(&mut x.data[ch * h * w..(ch + 1) * h * w], k);
     }
 }
 
@@ -183,8 +181,15 @@ pub fn concat_channels(xs: &[&Tensor]) -> Tensor {
 /// 逐元素相加，形状必须相同。
 pub fn add(a: &Tensor, b: &Tensor) -> Tensor {
     assert_eq!(a.shape, b.shape, "相加的形状不同");
-    let data = a.data.iter().zip(&b.data).map(|(x, y)| x + y).collect();
+    let mut data = vec![0f32; a.data.len()];
+    hw::add_slice(&a.data, &b.data, &mut data);
     Tensor::new(a.shape.clone(), data)
+}
+
+/// 逐元素原地加：`a += b`。
+pub fn add_assign(a: &mut Tensor, b: &Tensor) {
+    assert_eq!(a.shape, b.shape, "相加的形状不同");
+    hw::add_assign_slice(&mut a.data, &b.data);
 }
 
 /// 最近邻插值到 `oh × ow`（`F.interpolate(mode="nearest")`：源坐标 = ⌊目标坐标 · 输入/输出⌋）。
@@ -210,7 +215,7 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Tensor {
     matmul_with(a, b, false)
 }
 
-/// 同 [`matmul`]，`b_is_weight` 告诉后端 `b` 是长期不变的权重（`Linear` 用），值得缓存在显存。
+/// 同 [`matmul`]，`b_is_weight` 告诉后端 `b` 是长期不变的权重，值得缓存在显存。
 pub(crate) fn matmul_with(a: &Tensor, b: &Tensor, b_is_weight: bool) -> Tensor {
     let (m, k) = a.tc();
     let (kb, n) = b.tc();
@@ -221,6 +226,20 @@ pub(crate) fn matmul_with(a: &Tensor, b: &Tensor, b_is_weight: bool) -> Tensor {
     Tensor::new(
         vec![m, n],
         gemm::gemm_new((m, n, k), &a.data, k, &b.data, n, None),
+    )
+}
+
+/// 线性层矩阵乘：`x[M, K] · w[N, K]^T + bias[N]`（`w` 为原生 BF16 或 F32 行主序权重）。
+pub fn linear_nt(x: &Tensor, w: &RawTensor, bias: Option<&[f32]>) -> Tensor {
+    let (m, k) = x.tc();
+    let (n, kw) = w.tc();
+    assert_eq!(k, kw, "线性层内维不符：{k} ≠ {kw}");
+    if let Some(data) = backend::current().and_then(|d| d.linear_nt(x, w, bias)) {
+        return Tensor::new(vec![m, n], data);
+    }
+    Tensor::new(
+        vec![m, n],
+        gemm::gemm_nt_new(m, n, k, &x.data, &w.data, bias),
     )
 }
 
@@ -246,18 +265,11 @@ pub fn transpose(a: &Tensor) -> Tensor {
 
 /// 按行 softmax（`[T, C]` 的最后一维）。
 pub fn softmax_rows(x: &mut Tensor) {
-    let (_, c) = x.tc();
-    for row in x.data.chunks_mut(c) {
-        let m = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let mut s = 0f32;
-        for v in row.iter_mut() {
-            *v = (*v - m).exp();
-            s += *v;
-        }
-        for v in row.iter_mut() {
-            *v /= s;
-        }
-    }
+    let (t, c) = x.tc();
+    let threads = par::threads_for(t * c * 40, t);
+    par::for_chunks_mut(&mut x.data, c, threads, |_, row| {
+        hw::softmax_row(row);
+    });
 }
 
 /// `[C, H, W]` 展平成序列 `[H·W, C]`（`flatten(2).transpose(1, 2)`）。

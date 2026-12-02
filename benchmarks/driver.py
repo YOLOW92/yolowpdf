@@ -34,6 +34,7 @@ BENCH = Path(os.environ.get("YOLOWPDF_BENCH", ROOT.parent / "yolowpdf-bench"))
 DATA = Path(os.environ.get("YOLOWPDF_DATA", ROOT.parent / "yolowpdf-data"))
 V2_MODELS = Path(os.environ.get("YOLOWPDF_V2_MODELS", ROOT.parent / "yolowpdf-train/exports/v2_bf16"))
 V3_MODELS = Path(os.environ.get("YOLOWPDF_V3_MODELS", ROOT.parent / "yolowpdf-train/exports/v3_bf16"))
+V4_MODELS = Path(os.environ.get("YOLOWPDF_V4_MODELS", ROOT.parent / "yolowpdf-train/exports/v4_bf16"))
 
 
 def py(tool, venv=None, env=None, **kw):
@@ -85,6 +86,26 @@ OCR_V3_MATH_ENV = {
     "YOLOWPDF_OCR_LAYOUT": os.environ.get("YOLOWPDF_OCR_LAYOUT", str(V3_MODELS / "layout_l_v3/best")),
     "YOLOWPDF_OCR_FORMULA": os.environ.get("YOLOWPDF_OCR_FORMULA", str(V3_MODELS / "formula_v3_pro/best")),
 }
+OCR_V4_ENV = {
+    "YOLOWPDF_OCR_DET": os.environ.get("YOLOWPDF_OCR_DET", str(V4_MODELS / "det_v4_xl/best")),
+    "YOLOWPDF_OCR_REC": os.environ.get("YOLOWPDF_OCR_REC", str(V4_MODELS / "rec_v4_ultra/best")),
+    "PDF_OCR_FORCE": "1",
+}
+OCR_V4_LATIN_ENV = {
+    "YOLOWPDF_OCR_DET": os.environ.get("YOLOWPDF_OCR_DET", str(V4_MODELS / "det_v4_xl/best")),
+    "YOLOWPDF_OCR_REC": str(V4_MODELS / "rec_v4_latin_ultra/best"),
+    "PDF_OCR_FORCE": "1",
+}
+OCR_V4_MATH_ENV = {
+    **OCR_V4_ENV,
+    "YOLOWPDF_OCR_LAYOUT": os.environ.get("YOLOWPDF_OCR_LAYOUT", str(V4_MODELS / "layout_v4_xl/best")),
+    "YOLOWPDF_OCR_FORMULA": os.environ.get("YOLOWPDF_OCR_FORMULA", str(V4_MODELS / "formula_v4_ultra/best")),
+}
+OCR_V4_LATIN_MATH_ENV = {
+    **OCR_V4_LATIN_ENV,
+    "YOLOWPDF_OCR_LAYOUT": os.environ.get("YOLOWPDF_OCR_LAYOUT", str(V4_MODELS / "layout_v4_xl/best")),
+    "YOLOWPDF_OCR_FORMULA": os.environ.get("YOLOWPDF_OCR_FORMULA", str(V4_MODELS / "formula_v4_ultra/best")),
+}
 OCR_V1_ENV = {
     "YOLOWPDF_OCR_DET": str(Path.home() / ".cache/pagesift/models/PP-OCRv6_small_det_safetensors"),
     "YOLOWPDF_OCR_REC": str(Path.home() / ".cache/pagesift/models/PP-OCRv6_small_rec_safetensors"),
@@ -120,6 +141,12 @@ TOOLS = {
     "yolowpdf-ocr-v3-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V3_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=1000, max_workers=4, startup_s=300),
     "yolowpdf-ocr-v3-latin-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V3_LATIN_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=950, max_workers=4, startup_s=300),
     "yolowpdf-ocr-v3-math-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V3_MATH_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=2000, max_workers=4, startup_s=420),
+    # OCR (v4 Flagship XL/Ultra BF16)
+    "yolowpdf-ocr-v4": dict(cmd=rust_example("bench_ocr_worker"), env=OCR_V4_ENV, per_worker_mb=1500, startup_s=300),
+    "yolowpdf-ocr-v4-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V4_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=1500, max_workers=2, startup_s=300),
+    "yolowpdf-ocr-v4-latin-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V4_LATIN_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=1400, max_workers=2, startup_s=300),
+    "yolowpdf-ocr-v4-math-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V4_MATH_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=2600, max_workers=2, startup_s=420),
+    "yolowpdf-ocr-v4-latin-math-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V4_LATIN_MATH_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=2500, max_workers=2, startup_s=420),
     # OCR (v1 upstream reference)
     "yolowpdf-ocr-v1": dict(cmd=rust_example("bench_ocr_worker"), env=OCR_V1_ENV, per_worker_mb=2800, startup_s=180),
     "yolowpdf-ocr-v1-gpu": dict(cmd=rust_example("bench_ocr_worker"), env={**OCR_V1_ENV, "OCR_DEVICE": "gpu"}, per_worker_mb=3000, max_workers=4, startup_s=300),

@@ -2,7 +2,8 @@
 //! 块里若干卷积的输出连同输入按通道拼起来，再过两个 1×1 卷积聚合。批归一化在载入时并进卷积。
 //! 配置（段数、块数、每块层数、核大小、是否轻量块）都从权重推出来，不写死 L 档的表。
 
-use yolowpdf_infer::{Activation, Tensor, Weights, ops};
+use yolowpdf_infer::exec::{Cpu, Exec};
+use yolowpdf_infer::{Activation, Tensor, Weights};
 
 use super::layers::{conv_layer, count};
 use crate::lcnet::ConvBn;
@@ -18,7 +19,7 @@ enum Layer {
 
 impl Layer {
     fn load(w: &Weights, p: &str) -> Result<Layer, String> {
-        if w.opt(&format!("{p}.conv1.convolution.weight")).is_some() {
+        if w.contains(&format!("{p}.conv1.convolution.weight")) {
             Ok(Layer::Light(
                 conv_layer(w, &format!("{p}.conv1"), 1, false, Activation::Identity)?,
                 conv_layer(w, &format!("{p}.conv2"), 1, true, Activation::Relu)?,
@@ -28,10 +29,10 @@ impl Layer {
         }
     }
 
-    fn forward(&self, x: &Tensor) -> Tensor {
+    fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
         match self {
-            Layer::Plain(c) => c.forward(x),
-            Layer::Light(a, b) => b.forward(&a.forward(x)),
+            Layer::Plain(c) => c.forward_on(e, x),
+            Layer::Light(a, b) => b.forward_on(e, &a.forward_on(e, x)),
         }
     }
 }
@@ -65,19 +66,19 @@ impl Block {
         })
     }
 
-    fn forward(&self, x: &Tensor) -> Tensor {
+    fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
         let mut outs = Vec::with_capacity(self.layers.len());
         for l in &self.layers {
-            let y = l.forward(outs.last().unwrap_or(x));
+            let y = l.forward_on(e, outs.last().unwrap_or(x));
             outs.push(y);
         }
-        let mut parts: Vec<&Tensor> = Vec::with_capacity(outs.len() + 1);
+        let mut parts: Vec<&E::T> = Vec::with_capacity(outs.len() + 1);
         parts.push(x);
         parts.extend(outs.iter());
-        let cat = ops::concat_channels(&parts);
+        let cat = e.concat(&parts);
         drop(outs);
-        let y = self.excite.forward(&self.squeeze.forward(&cat));
-        if self.residual { ops::add(&y, x) } else { y }
+        let y = self.excite.forward_on(e, &self.squeeze.forward_on(e, &cat));
+        if self.residual { e.add(&y, x) } else { y }
     }
 }
 
@@ -94,7 +95,7 @@ const STAGE_STRIDE: usize = 2;
 impl Stage {
     fn load(w: &Weights, p: &str) -> Result<Stage, String> {
         let dp = format!("{p}.downsample");
-        let down = if w.opt(&format!("{dp}.convolution.weight")).is_some() {
+        let down = if w.contains(&format!("{dp}.convolution.weight")) {
             Some(conv_layer(
                 w,
                 &dp,
@@ -115,13 +116,17 @@ impl Stage {
         Ok(Stage { down, blocks })
     }
 
-    fn forward(&self, x: Tensor) -> Tensor {
+    fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
+        let mut iter = self.blocks.iter();
         let mut h = match &self.down {
-            Some(d) => d.forward(&x),
-            None => x,
+            Some(d) => d.forward_on(e, x),
+            None => iter
+                .next()
+                .expect("stage 至少有一个 block")
+                .forward_on(e, x),
         };
-        for b in &self.blocks {
-            h = b.forward(&h);
+        for b in iter {
+            h = b.forward_on(e, &h);
         }
         h
     }
@@ -172,16 +177,22 @@ impl Backbone {
 
     /// 输入 `[3, H, W]`（已归一化），返回各段的输出（stage1 到最后一段）。
     pub fn forward(&self, x: &Tensor) -> Vec<Tensor> {
-        let e = ops::pad_right_bottom(&self.stem1.forward(x), 1, 1);
-        let a = ops::pad_right_bottom(&self.stem2a.forward(&e), 1, 1);
-        let a = self.stem2b.forward(&a);
-        let pooled = ops::max_pool2d(&e, (2, 2), (1, 1), true);
-        let cat = ops::concat_channels(&[&pooled, &a]);
-        let mut h = self.stem4.forward(&self.stem3.forward(&cat));
-        let mut outs = Vec::with_capacity(self.stages.len());
+        self.forward_on(&Cpu, x)
+    }
+
+    pub fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> Vec<E::T> {
+        let s1 = e.pad_right_bottom(&self.stem1.forward_on(e, x), 1, 1);
+        let a = e.pad_right_bottom(&self.stem2a.forward_on(e, &s1), 1, 1);
+        let a = self.stem2b.forward_on(e, &a);
+        let pooled = e.max_pool2d(&s1, (2, 2), (1, 1), true);
+        let cat = e.concat(&[&pooled, &a]);
+        drop((s1, a, pooled));
+        let stem = self.stem4.forward_on(e, &self.stem3.forward_on(e, &cat));
+        drop(cat);
+        let mut outs: Vec<E::T> = Vec::with_capacity(self.stages.len());
         for st in &self.stages {
-            h = st.forward(h);
-            outs.push(h.clone());
+            let next = st.forward_on(e, outs.last().unwrap_or(&stem));
+            outs.push(next);
         }
         outs
     }

@@ -2,12 +2,12 @@
 //! 层内自注意力（AIFI）→ 自顶向下 FPN + 自底向上 PAN 融合；另外用融合结果和骨干第一段算掩码特征。
 //! RepVGG 块的两路卷积在载入时并成一个 3×3，结果只差浮点舍入。
 
-use yolowpdf_infer::{Activation, Conv2d, LayerNorm, Tensor, Weights, ops};
+use yolowpdf_infer::exec::{Cpu, Exec};
+use yolowpdf_infer::{Activation, Conv2d, LayerNorm, Tensor, Weights};
 
 use super::config::Config;
 use super::layers::{
-    Ffn, SelfAttention, add_norm, conv_bn, conv_layer, conv_norm, count, resize_bilinear,
-    sine_pos_2d,
+    Ffn, SelfAttention, add_norm_on, conv_bn, conv_layer, conv_norm, count, sine_pos_2d,
 };
 use crate::lcnet::ConvBn;
 
@@ -33,13 +33,14 @@ impl AifiLayer {
         })
     }
 
-    fn forward(&self, x: &Tensor) -> Tensor {
-        let (c, h, w) = x.chw();
-        let seq = ops::chw_to_seq(x);
-        let pos = sine_pos_2d(h, w, c, self.pos_temperature);
-        let y = add_norm(&seq, &self.attn.forward(&seq, &pos), &self.norm1);
-        let z = add_norm(&y, &self.ffn.forward(&y), &self.norm2);
-        ops::seq_to_chw(&z, h, w)
+    fn forward_on<E: Exec>(&self, e: &E, x: &E::T, upload: &impl Fn(Tensor) -> E::T) -> E::T {
+        let shape = e.shape(x);
+        let (c, h, w) = (shape[0], shape[1], shape[2]);
+        let seq = e.chw_to_seq(x);
+        let pos = upload(sine_pos_2d(h, w, c, self.pos_temperature));
+        let y = add_norm_on(e, &seq, &self.attn.forward_on(e, &seq, &pos), &self.norm1);
+        let z = add_norm_on(e, &y, &self.ffn.forward_on(e, &y), &self.norm2);
+        e.seq_to_chw(&z, h, w)
     }
 }
 
@@ -93,12 +94,12 @@ impl CspRep {
         })
     }
 
-    fn forward(&self, x: &Tensor) -> Tensor {
-        let mut a = self.conv1.forward(x);
+    fn forward_on<E: Exec>(&self, e: &E, x: &E::T) -> E::T {
+        let mut a = self.conv1.forward_on(e, x);
         for b in &self.blocks {
-            a = b.forward(&a);
+            a = b.forward_on(e, &a);
         }
-        ops::add(&a, &self.conv2.forward(x))
+        e.add(&a, &self.conv2.forward_on(e, x))
     }
 }
 
@@ -165,27 +166,35 @@ impl MaskHead {
     }
 
     /// `pan` 按步长从小到大；`x4` 是骨干第一段。结果 `[原型数, H/4, W/4]`。
-    fn forward(&self, pan: &[Tensor], x4: &Tensor) -> Tensor {
-        let run = |i: usize, x: &Tensor| {
-            let mut h = x.clone();
-            for c in &self.scale_heads[i] {
-                h = c.forward(&h);
+    fn forward_on<E: Exec>(&self, e: &E, pan: &[E::T], x4: &E::T) -> E::T {
+        let run = |i: usize, x: &E::T| -> E::T {
+            let mut it = self.scale_heads[i].iter();
+            let first = it.next().expect("scale_head 至少一层");
+            let mut h = first.forward_on(e, x);
+            if i != 0 {
+                let sh = e.shape(&h);
+                h = e.resize_bilinear(&h, sh[1] * 2, sh[2] * 2);
+            }
+            for c in it {
+                h = c.forward_on(e, &h);
                 if i != 0 {
-                    let (_, ph, pw) = h.chw();
-                    h = resize_bilinear(&h, ph * 2, pw * 2);
+                    let sh = e.shape(&h);
+                    h = e.resize_bilinear(&h, sh[1] * 2, sh[2] * 2);
                 }
             }
             h
         };
         let mut out = run(0, &pan[0]);
-        let (_, oh, ow) = out.chw();
+        let sh = e.shape(&out);
+        let (oh, ow) = (sh[1], sh[2]);
         for (i, p) in pan.iter().enumerate().skip(1) {
-            out = ops::add(&out, &resize_bilinear(&run(i, p), oh, ow));
+            let r = run(i, p);
+            out = e.add(&out, &e.resize_bilinear(&r, oh, ow));
         }
-        let out = self.output_conv.forward(&out);
-        let up = resize_bilinear(&out, oh * 2, ow * 2);
-        let fused = ops::add(&up, &self.lateral.forward(x4));
-        self.conv.forward(&self.base_conv.forward(&fused))
+        let out = self.output_conv.forward_on(e, &out);
+        let up = e.resize_bilinear(&out, oh * 2, ow * 2);
+        let fused = e.add(&up, &self.lateral.forward_on(e, x4));
+        e.conv(&self.conv, &self.base_conv.forward_on(e, &fused))
     }
 }
 
@@ -257,46 +266,58 @@ impl Encoder {
 
     /// `backbone` 是骨干各段的输出：第一段给掩码特征，其余进 FPN。
     pub fn forward(&self, backbone: &[Tensor]) -> EncoderOut {
+        let (feats, mask_feat) = self.forward_on(&Cpu, backbone, |t| t);
+        EncoderOut { feats, mask_feat }
+    }
+
+    pub fn forward_on<E: Exec>(
+        &self,
+        e: &E,
+        backbone: &[E::T],
+        upload: impl Fn(Tensor) -> E::T,
+    ) -> (Vec<E::T>, E::T) {
         let (x4, rest) = backbone.split_first().expect("骨干没有输出");
-        let mut f: Vec<Tensor> = self
+        let mut f: Vec<E::T> = self
             .input_proj
             .iter()
             .zip(rest)
-            .map(|(c, x)| c.forward(x))
+            .map(|(c, x)| c.forward_on(e, x))
             .collect();
-        f[self.aifi_level] = self.aifi.forward(&f[self.aifi_level]);
+        f[self.aifi_level] = self.aifi.forward_on(e, &f[self.aifi_level], &upload);
 
         // 自顶向下：上一层经横向卷积后上采样，与下一层拼接
-        let stages = self.lateral.len();
-        let mut fpn = vec![f[stages].clone()];
-        for (idx, (lat, block)) in self.lateral.iter().zip(&self.fpn).enumerate() {
-            let top = lat.forward(fpn.last().expect("fpn 不空"));
-            let (_, h, w) = top.chw();
-            let up = ops::interpolate_nearest(&top, h * 2, w * 2);
+        let top0 = f.pop().expect("f 不空");
+        let mut fpn = vec![top0];
+        for (lat, block) in self.lateral.iter().zip(&self.fpn) {
+            let top = lat.forward_on(e, fpn.last().expect("fpn 不空"));
+            let sh = e.shape(&top);
+            let up = e.upsample(&top, sh[1] * 2, sh[2] * 2);
             *fpn.last_mut().expect("fpn 不空") = top;
-            let cat = ops::concat_channels(&[&up, &f[stages - idx - 1]]);
-            fpn.push(block.forward(&cat));
+            let low = f.pop().expect("f 层数与 lateral 匹配");
+            let cat = e.concat(&[&up, &low]);
+            drop((up, low));
+            fpn.push(block.forward_on(e, &cat));
         }
         fpn.reverse();
 
         // 自底向上：下一层经下采样后与上一层拼接
-        let mut pan = vec![fpn[0].clone()];
-        for (idx, (down, block)) in self.down.iter().zip(&self.pan).enumerate() {
-            let d = down.forward(pan.last().expect("pan 不空"));
-            let cat = ops::concat_channels(&[&d, &fpn[idx + 1]]);
-            pan.push(block.forward(&cat));
+        let mut fpn_it = fpn.into_iter();
+        let mut pan = vec![fpn_it.next().expect("fpn 不空")];
+        for ((down, block), next_f) in self.down.iter().zip(&self.pan).zip(fpn_it) {
+            let d = down.forward_on(e, pan.last().expect("pan 不空"));
+            let cat = e.concat(&[&d, &next_f]);
+            drop((d, next_f));
+            pan.push(block.forward_on(e, &cat));
         }
-        let mask_feat = self.mask.forward(&pan, x4);
-        EncoderOut {
-            feats: pan,
-            mask_feat,
-        }
+        let mask_feat = self.mask.forward_on(e, &pan, x4);
+        (pan, mask_feat)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yolowpdf_infer::ops;
 
     #[test]
     fn repvgg_合并等于两路相加() {

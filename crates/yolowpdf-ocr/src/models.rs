@@ -590,6 +590,147 @@ pub const V3_FORMULA: Model = Model {
     ],
 };
 
+// [协议] YolowOCR-Suite v4（Apache-2.0 / MIT 开源许可链，5 个完整收敛 BF16 旗舰权重，
+// 2026-12-02 发布至 YOLOW92/yolowocr-v4）
+
+/// YolowOCR-Suite v4 锁定提交号。
+const V4_REV: &str = "3f44be177f2e8bebe29abc12cff1781636ca28fd";
+
+/// 自研旗舰文字检测（95.16 MB BF16，47.40M，1024px，18k 步收敛，F1=0.9392）。
+pub const V4_DET: Model = Model {
+    repo: "YOLOW92/yolowocr-v4/det_v4_xl",
+    revision: V4_REV,
+    files: &[
+        File {
+            name: "model.safetensors",
+            size: 95_163_900,
+            sha256: "cfb91166855c6b2ef7a1b99e95fe6cdeafe349972b98544ef62659760d9a073b",
+        },
+        File {
+            name: "config.json",
+            size: 2_406,
+            sha256: "6c365330090f299f992d6d6a363b7ece174d68d4ffae553dd9c8e8b92c7a2ceb",
+        },
+        File {
+            name: "preprocessor_config.json",
+            size: 295,
+            sha256: "113f2376d36467176839a625837a75695bd3f9e7a268f364b973b630a399e932",
+        },
+    ],
+};
+
+/// 自研旗舰多语种文字识别（135.41 MB BF16，67.45M，10L SVTR h=512，18,710 字符表，35k 步收敛）。
+pub const V4_REC_MULTI: Model = Model {
+    repo: "YOLOW92/yolowocr-v4/rec_v4_ultra",
+    revision: V4_REV,
+    files: &[
+        File {
+            name: "model.safetensors",
+            size: 135_411_496,
+            sha256: "6680d3475dfddf650f7d496d2d576a8d1411fb9101788898068c0239e67eed83",
+        },
+        File {
+            name: "config.json",
+            size: 3_169,
+            sha256: "ae885886a20196e7dbd0192d0963639ac19f495621814c7df0f851d8f5133f40",
+        },
+        File {
+            name: "preprocessor_config.json",
+            size: 206_202,
+            sha256: "9974a7da15a9ebdead1845fc70f51a3411466ba890c6033837730ceb0d73a068",
+        },
+    ],
+};
+
+/// 自研旗舰英文/拉丁文字识别（116.44 MB BF16，57.98M，10L SVTR h=512，254 字符表，18k 步收敛）。
+pub const V4_REC_LATIN: Model = Model {
+    repo: "YOLOW92/yolowocr-v4/rec_v4_latin_ultra",
+    revision: V4_REV,
+    files: &[
+        File {
+            name: "model.safetensors",
+            size: 116_438_680,
+            sha256: "d63a7be9bc5ef01ac1eb4285beeeaefb6dc037661eca97e5fa250f4b0272fe18",
+        },
+        File {
+            name: "config.json",
+            size: 3_167,
+            sha256: "e24b7571f4edec2e4520363c08f482c5af718e53b0a494768794ee9f316007ba",
+        },
+        File {
+            name: "preprocessor_config.json",
+            size: 2_764,
+            sha256: "91a2e119a23a53bb0d77f064f740812cb3f64a0359df0fbc0eea92f3f045cf5a",
+        },
+    ],
+};
+
+/// 自研旗舰版面检测（235.04 MB BF16，116.96M，HGNetV2-B6 800×800，8L 400Q，14k 步收敛，plain_fp=0.00/pg）。
+pub const V4_LAYOUT: Model = Model {
+    repo: "YOLOW92/yolowocr-v4/layout_v4_xl",
+    revision: V4_REV,
+    files: &[
+        File {
+            name: "model.safetensors",
+            size: 235_038_356,
+            sha256: "b7dd966ff1e4fd86d9f4abdf4fc6f01ce62e4c872468520dcf037986aa6cbec2",
+        },
+        File {
+            name: "config.json",
+            size: 3_158,
+            sha256: "43577bff30af0a06a9c7584ff4b01b2eeb2653fd00c867c4c53067128b7905ae",
+        },
+        File {
+            name: "preprocessor_config.json",
+            size: 576,
+            sha256: "7b3b2030cc6ad3bbc67d4a80377e9d75c8dad45d49d01df260de214bdf7ce5d5",
+        },
+        File {
+            name: "inference.yml",
+            size: 450,
+            sha256: "c09502f064353a15dde4ae195a7d03cf114e05353f0249d11dca05c3b30ef16d",
+        },
+    ],
+};
+
+/// 自研旗舰公式识别 + MTP-4 无损自投机解码（863.05 MB BF16，430.98M，24L SAM-ViT-Large 448×896 + 12L Dec）。
+pub const V4_FORMULA: Model = Model {
+    repo: "YOLOW92/yolowocr-v4/formula_v4_ultra",
+    revision: V4_REV,
+    files: &[
+        File {
+            name: "model.safetensors",
+            size: 863_050_752,
+            sha256: "4398fa59be5822179fae30079359eac9c39240bf19e2dbd8ca122d0f3580276d",
+        },
+        File {
+            name: "config.json",
+            size: 1_164,
+            sha256: "ed7a0d9174a0a2bb7025ce91650789de7aa5f6febe59ca2e5d35661199e9bc90",
+        },
+        File {
+            name: "generation_config.json",
+            size: 168,
+            sha256: "f32c3530b9502ff9f28611b762c9da605e075643f8b023d6bcafb28e60004960",
+        },
+        File {
+            name: "preprocessor_config.json",
+            size: 373,
+            sha256: "673d9947f276825795753c096a4da9c5334238b1508b5a20be32c2a2f9446145",
+        },
+        File {
+            name: "processor_config.json",
+            size: 373,
+            sha256: "673d9947f276825795753c096a4da9c5334238b1508b5a20be32c2a2f9446145",
+        },
+        File {
+            name: "tokenizer.json",
+            size: 111_210,
+            sha256: "d1e711af309bcfef0b7783c8192320d45dd7813504cf8b3e527c0040c555ba12",
+        },
+    ],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +756,11 @@ mod tests {
             V3_DET,
             V3_LAYOUT,
             V3_FORMULA,
+            V4_DET,
+            V4_REC_MULTI,
+            V4_REC_LATIN,
+            V4_LAYOUT,
+            V4_FORMULA,
         ] {
             if m.dir(&root).join("model.safetensors").exists() {
                 m.verify(&root).unwrap();
@@ -641,6 +787,12 @@ mod tests {
             V3_REC_MULTI.url(&V3_REC_MULTI.files[0]),
             format!(
                 "https://huggingface.co/YOLOW92/yolowocr-v3/resolve/{V3_REV}/rec_v3_large/model.safetensors"
+            )
+        );
+        assert_eq!(
+            V4_FORMULA.url(&V4_FORMULA.files[0]),
+            format!(
+                "https://huggingface.co/YOLOW92/yolowocr-v4/resolve/{V4_REV}/formula_v4_ultra/model.safetensors"
             )
         );
         assert_eq!(

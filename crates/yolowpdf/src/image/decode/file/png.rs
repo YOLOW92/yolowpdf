@@ -143,15 +143,12 @@ fn parse_header(b: &[u8], max_pixels: u64) -> Result<Header, String> {
 }
 
 fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
-    use miniz_oxide::inflate::{TINFLStatus, decompress_to_vec_zlib_with_limit};
-    match decompress_to_vec_zlib_with_limit(data, limit) {
-        Ok(v) => Ok(v),
-        // 多出来的字节不影响前面的像素
-        Err(e) if matches!(e.status, TINFLStatus::HasMoreOutput) => Ok(e.output),
-        // 截断或校验不对时保留已解出的部分
-        Err(e) if !e.output.is_empty() => Ok(e.output),
-        Err(_) => Err("PNG image data is corrupt".into()),
+    let out = crate::hw::inflate::inflate_pdf(data, limit, true)
+        .map_err(|_| "PNG image data is corrupt".to_owned())?;
+    if out.is_empty() && !data.is_empty() {
+        return Err("PNG image data is corrupt".into());
     }
+    Ok(out)
 }
 
 fn unfilter(kind: u8, cur: &mut [u8], prev: &[u8], bpp: usize) -> Result<(), String> {
@@ -163,9 +160,7 @@ fn unfilter(kind: u8, cur: &mut [u8], prev: &[u8], bpp: usize) -> Result<(), Str
             }
         }
         2 => {
-            for (c, p) in cur.iter_mut().zip(prev) {
-                *c = c.wrapping_add(*p);
-            }
+            crate::hw::scan::png_unfilter_up(cur, prev);
         }
         3 => {
             for i in 0..cur.len() {

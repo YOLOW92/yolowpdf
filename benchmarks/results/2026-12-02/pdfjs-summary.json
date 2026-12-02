@@ -1,0 +1,45 @@
+{
+ "tool": "yolowpdf",
+ "versions": [
+  "0.3.0"
+ ],
+ "items": 1089,
+ "workers_asked": 16,
+ "peak_live_workers": 16,
+ "wall_s": 0.692,
+ "completed": 830,
+ "completion": 0.762167,
+ "goodput": 1199.58,
+ "status": {
+  "ok": 830,
+  "empty": 242,
+  "error": 17
+ },
+ "startup_ms": [
+  61.5,
+  61.4,
+  58.1,
+  59.5,
+  57.8,
+  60.5,
+  59.6,
+  63.6,
+  56.6,
+  57.4,
+  56.2,
+  58.5,
+  63.2,
+  63.7,
+  69.0,
+  63.3
+ ],
+ "max_peak_mb": 99.82,
+ "cap_s": 0.0,
+ "cap_reached": false,
+ "timeout_s": 120.0,
+ "mem_max_mb": 2048,
+ "sample_us": 1000,
+ "cgroup": true,
+ "mem_low": false,
+ "per_worker_mb": 200
+}

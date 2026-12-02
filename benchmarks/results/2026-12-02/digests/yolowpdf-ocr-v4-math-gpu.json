@@ -1,0 +1,18 @@
+{
+  "tool": "yolowpdf-ocr-v4-math-gpu",
+  "workers": 1,
+  "completed": "134/134",
+  "wall_s": 475.327,
+  "goodput": 0.282,
+  "p50_ms": 2455.4,
+  "p95_ms": 9448.6,
+  "ram_mb": 2258.75,
+  "vram_mb": 5045.0,
+  "gpu_util_pct": 94.5,
+  "fallbacks": 0,
+  "ocr_errors": 0,
+  "score": 0.466,
+  "nobase": 0.1991,
+  "old_scans": 0.1863,
+  "old_scans_math": 0.2118
+}

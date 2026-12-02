@@ -45,25 +45,25 @@
   <rect width="1040" height="370" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
   <rect x="0" y="0" width="1040" height="68" rx="14" fill="url(#headerGrad)"/>
   <rect x="0" y="54" width="1040" height="14" fill="url(#headerGrad)"/>
-  <text x="26" y="30" class="title">yolowpdf 0.2.0 Architecture — Zero-Native-Dependency PDF Reader &amp; Optional OCR</text>
-  <text x="26" y="50" class="subtitle">From raw PDF bytes to clean Markdown, 2-D LaTeX math, tables, and yolow64 Base64 Data URLs</text>
+  <text x="26" y="30" class="title">yolowpdf 0.3.0 Architecture — Zero-Native-Dependency SIMD PDF &amp; Multi-Gen CUDA OCR</text>
+  <text x="26" y="50" class="subtitle">From raw PDF bytes to clean Markdown, 2-D LaTeX math, tables, and yolow64 0.5 Base64 Data URLs</text>
   <rect x="887" y="19" width="131" height="28" rx="14" fill="#1e1b4b" stroke="#6366f1" stroke-width="1"/>
   <text x="952.5" y="37" text-anchor="middle" class="badge" fill="#e0e7ff">Rust 2024 · MIT</text>
   <rect x="20.0" y="86" width="187.2" height="196" rx="10" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.5" filter="url(#cardShadow)"/>
   <rect x="20.0" y="86" width="187.2" height="48" rx="10" fill="#eef2ff"/>
   <rect x="20.0" y="124" width="187.2" height="10" fill="#eef2ff"/>
-  <text x="32.0" y="107" class="label-hi" fill="#4f46e5">1. File Structure</text>
-  <text x="32.0" y="124" class="kpi-sub">xref &amp; Stream Layer</text>
+  <text x="32.0" y="107" class="label-hi" fill="#4f46e5">1. SIMD File Core</text>
+  <text x="32.0" y="124" class="kpi-sub">hw/ &amp; Stream Layer</text>
   <circle cx="35.0" cy="150" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="154" class="note">Flat SlotTable &amp; xref streams</text>
+  <text x="43.0" y="154" class="note">64-bit RFC1951 Inflate + 16B copy</text>
   <circle cx="35.0" cy="174" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="178" class="note">Damaged-file full-scan repair</text>
+  <text x="43.0" y="178" class="note">AVX2/SSSE3 vpshufb PDF lexer</text>
   <circle cx="35.0" cy="198" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="202" class="note">AES / RC4 stream decryption</text>
+  <text x="43.0" y="202" class="note">AVX2 8x8 AAN JPEG IDCT</text>
   <circle cx="35.0" cy="222" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="226" class="note">Zero-copy lexer &amp; Flate/Brotli</text>
+  <text x="43.0" y="226" class="note">Flat SlotTable &amp; xref repair</text>
   <circle cx="35.0" cy="246" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="250" class="note">Pre-allocation budget guards</text>
+  <text x="43.0" y="250" class="note">PROT_NONE guard-page verified</text>
   <line x1="209.2" y1="184.0" x2="221.2" y2="184.0" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow)"/>
   <rect x="223.2" y="86" width="187.2" height="196" rx="10" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5" filter="url(#cardShadow)"/>
   <rect x="223.2" y="86" width="187.2" height="48" rx="10" fill="#f0f9ff"/>
@@ -109,27 +109,27 @@
   <circle cx="644.6" cy="198" r="2.5" fill="#059669"/>
   <text x="652.6" y="202" class="note">Raw JPEG / JP2 / JBIG2 / CCITT</text>
   <circle cx="644.6" cy="222" r="2.5" fill="#059669"/>
-  <text x="652.6" y="226" class="note">yolow64 SIMD Base64 Data URL</text>
+  <text x="652.6" y="226" class="note">yolow64 0.5 SIMD Base64 URI</text>
   <circle cx="644.6" cy="246" r="2.5" fill="#059669"/>
   <text x="652.6" y="250" class="note">Scanned-page ink detection</text>
   <line x1="818.8" y1="184.0" x2="830.8" y2="184.0" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow)"/>
   <rect x="832.8" y="86" width="187.2" height="196" rx="10" fill="#ffffff" stroke="#fde68a" stroke-width="1.5" filter="url(#cardShadow)"/>
   <rect x="832.8" y="86" width="187.2" height="48" rx="10" fill="#fffbeb"/>
   <rect x="832.8" y="124" width="187.2" height="10" fill="#fffbeb"/>
-  <text x="844.8" y="107" class="label-hi" fill="#d97706">5. Optional PageOcr</text>
+  <text x="844.8" y="107" class="label-hi" fill="#d97706">5. Multi-Gen PageOcr</text>
   <text x="844.8" y="124" class="kpi-sub">yolowpdf-ocr (CPU / CUDA)</text>
   <circle cx="847.8" cy="150" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="154" class="note">MIT YolowOCR-Suite v2 (110MB)</text>
+  <text x="855.8" y="154" class="note">YolowOCR v4 (721M) &amp; v2 (110M)</text>
   <circle cx="847.8" cy="174" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="178" class="note">224x672 Rect ViT + MTP-4</text>
+  <text x="855.8" y="178" class="note">AVX2+FMA CPU + persistent pool</text>
   <circle cx="847.8" cy="198" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="202" class="note">Compat: PP-OCRv6 / LayoutV3</text>
+  <text x="855.8" y="202" class="note">3-tier PTX sm_61..sm_120 (RTX)</text>
   <circle cx="847.8" cy="222" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="226" class="note">CUDA PTX GPU batch scheduler</text>
+  <text x="855.8" y="226" class="note">sm_80+ native BF16 Tensor Core</text>
   <circle cx="847.8" cy="246" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="250" class="note">Auto CPU fallback + OcrReport</text>
+  <text x="855.8" y="250" class="note">GPU-resident Layout + MTP-4</text>
   <rect x="20" y="298" width="1000" height="54" rx="10" fill="#ffffff" stroke="#e2e8f0" filter="url(#cardShadow)"/>
   <text x="38" y="321" class="label-hi">Unified Output: PdfDocument</text>
   <text x="235" y="321" class="code">markdown · pages · metadata · inferred_title · images (file_name / data_url) · warnings · ocr</text>
-  <text x="38" y="340" class="panel-sub">Adaptive OLS + EVT parse timeouts (yolowpdf-stat) · Process allocator tuning (yolowpdf-sys) · Base64 Data URL encoding powered by yolow64 0.3</text>
+  <text x="38" y="340" class="panel-sub">Adaptive OLS + EVT parse timeouts (yolowpdf-stat) · Process allocator tuning (yolowpdf-sys) · Base64 Data URL encoding powered by yolow64 0.5</text>
 </svg>

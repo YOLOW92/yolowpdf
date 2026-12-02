@@ -10,7 +10,11 @@ use super::neck::upsample_on;
 
 /// 读一个步长 1、补边 (kh/2, kw/2)、groups = 1 的卷积。
 fn conv_same(w: &Weights, p: &str) -> Result<Conv2d, String> {
-    let shape = &w.get(&format!("{p}.weight"))?.shape;
+    let name = format!("{p}.weight");
+    let shape = &w
+        .meta(&name)
+        .ok_or_else(|| format!("no {name} in the weights"))?
+        .shape;
     let pad = (shape[2] / 2, shape[3] / 2);
     Conv2d::load(w, p, (1, 1), pad, (1, 1), 1)
 }
@@ -91,12 +95,9 @@ impl MediumNeck {
             intraclass: Vec::new(),
         };
         let mut i = 0;
-        while w
-            .opt(&format!(
-                "{p}.input_channel_adjustment_convolution.{i}.weight"
-            ))
-            .is_some()
-        {
+        while w.contains(&format!(
+            "{p}.input_channel_adjustment_convolution.{i}.weight"
+        )) {
             n.adjust.push(conv_same(
                 w,
                 &format!("{p}.input_channel_adjustment_convolution.{i}"),
