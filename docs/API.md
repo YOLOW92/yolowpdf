@@ -21,7 +21,7 @@ pub fn extract_with(bytes: &[u8], opts: &Options) -> Result<PdfDocument, Error>;
 | `max_stream_bytes` | decompressed stream limit (default 64 MiB) |
 | `page_limit` | process only the first N pages |
 | `images` | list/export/embed images |
-| `ocr` | `Arc<dyn PageOcr>`; default none |
+| `ocr` | `Option<Arc<dyn PageOcr>>`; default `None` |
 | `force_ocr` | OCR every page with images, not only detected scans |
 
 `PdfDocument` has `markdown`, `pages`, `metadata`, `scanned`, `inferred_title`,
@@ -48,7 +48,7 @@ pub trait PageOcr: Send + Sync + Debug {
 
 `yolowpdf_ocr::pdf::PdfOcr` implements it, with two entry points:
 
-1. **Managed cache & tier routing** (recommended — defaults to the open-source `ModelSuite::Yolow` BF16 suite, routing `Quality::Fast` → `YolowOCR-Suite v2`, `Quality::Accurate` → full `YolowOCR-Suite v4`, and `Quality::Auto` → `v4` when GPU free VRAM ≥ 2.5 GiB else `v2`, with `RecScript::{Multi, Latin}` and optional `ModelSuite::Paddle` upstream compatibility):
+1. **Managed cache & tier routing** (recommended — defaults to the open-source `ModelSuite::Yolow` BF16 suite, routing `Quality::Fast` → `YolowOCR-Suite v2`, `Quality::Accurate` → full `YolowOCR-Suite v4`, and `Quality::Auto` → `v4` when GPU free VRAM ≥ 2.5 GiB else `v2`, with `RecScript::{Multi, Latin}` and optional `ModelSuite::Paddle` upstream compatibility where `Quality::Fast` selects `small` and `Quality::Accurate` / `Quality::Auto` with ≥ 2.5 GiB free VRAM selects `medium`):
 
 ```rust
 use yolowpdf_ocr::{Device, ModelSuite, Quality, RecScript};
@@ -73,7 +73,7 @@ let engine = PdfOcr::from_dirs(det, rec, math_dirs, Device::Cpu)?;
 - `det`: text detection model directory (`det_v4_xl`, `det_v2`, `det_v3_large`, or PP-OCRv6 det).
 - `rec`: text recognition model directory (`rec_v4_ultra`, `rec_v4_latin_ultra`, `rec_v3_large`, `rec_v2_multi`, `rec_v2_latin`, or PP-OCRv6 rec).
 - `math_dirs`: optional `(layout, formula)` directories (`layout_v4_xl` / `layout_s_v2` / `PP-DocLayoutV3` and `formula_v4_ultra` / `formula_v2_rect_mtp` / `PP-FormulaNet_plus-L`).
-- `Device::Cpu` or `Device::Gpu { index }`: the CUDA backend embeds 3-tier PTX supporting all modern NVIDIA architectures (`sm_61` Pascal GTX 10, `sm_70/75` Volta/Turing RTX 20, and `sm_80/86/89/90/100/120` Ampere/Ada/Hopper/Blackwell RTX 30/40/50 with native BF16 Tensor Core MMA). A GPU that cannot start falls back to CPU and reports why.
+- `Device::Cpu` or `Device::Gpu { index }`: the Linux CUDA backend (`libcuda.so.1` via `dlopen`; non-Unix platforms fall back to CPU) embeds 3-tier PTX supporting all modern NVIDIA architectures (`sm_61` Pascal GTX 10, `sm_70/75` Volta/Turing RTX 20, and `sm_80/86/89/90/100/120` Ampere/Ada/Hopper/Blackwell RTX 30/40/50 with native BF16 Tensor Core MMA). A GPU that cannot start falls back to CPU and reports why.
 - `PdfOcr::engine()` exposes device status and GPU statistics after use.
 
 Models are not bundled. `crates/yolowpdf-ocr/src/models.rs` pins the Hugging Face

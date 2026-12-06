@@ -17,7 +17,8 @@ Copied and renamed:
 | `kernels/` | `kernels/` |
 
 The code is the same implementation, with package names, repository metadata,
-the license (MIT here; PageSift itself remains AGPL-3.0-only), and benchmark
+the license (MIT here; PageSift itself is now Apache-2.0, having historically
+used AGPL-3.0-only at the time of the 1.2.4 extraction), and benchmark
 paths changed. The copyright owner relicensed this extracted code under MIT.
 No third-party AGPL runtime dependency is used.
 

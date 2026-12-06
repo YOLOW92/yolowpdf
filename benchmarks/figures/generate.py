@@ -124,8 +124,8 @@ def make_hero_pdf_bench() -> None:
     width, height = 1040, 440
     body = header_band(
         width,
-        "yolowpdf 0.3.0 — Born-Digital PDF to Markdown Benchmark (olmOCR-bench, 1,269 Pages)",
-        "i7-10700 · 15 GB RAM · Pure Rust AVX2/SSSE3/NEON SIMD parser (inflate, lexer, IDCT, yolow64 0.5) · 2026-12-02 run",
+        "yolowpdf 0.3.0 — Born-Digital PDF Benchmark (olmOCR-bench, 1,269 Pages)",
+        "i7-10700 · 15 GB RAM · Pure Rust AVX2/SSSE3 SIMD parser (inflate, lexer, IDCT, yolow64 0.5) · 2026-12-02 run",
         "2,637 pages/s · 0.695 Score",
     )
 
@@ -161,7 +161,7 @@ def make_hero_pdf_bench() -> None:
         ("Docling GPU", 3.18, "3.18 pages/s  (185.2 s · 589/1269)", False),
     ]
     bx = 124
-    bw = pw - 124 - 250
+    bw = pw - 124 - 266
     for idx, (name, val, label, hi) in enumerate(rows_left):
         ry = py + 62 + idx * 29
         if hi:
@@ -223,57 +223,57 @@ def make_ocr_bench() -> None:
     body.extend(card_box(20, py, pw, ph, "OCR Score ↑ (CPU & GPU Parity Verified)", "134 scanned pages · 0 fallbacks · Unfinished capped pages = 0"))
 
     ocr_scores = [
-        ("v1 Paddle (892MB GPU+math)", 0.5435, "0.5435  (no-base 0.3152 · 134/134)", "teal"),
-        ("v2 Suite (110MB GPU+math)", 0.4799, "0.4799  (no-base 0.2199 · 134/134)", "primary"),
-        ("v2 Suite (110MB CPU+math)", 0.4799, "0.4799  (= GPU exact · 134/134)", "primary"),
-        ("v4 Flagship (1.3GB GPU+math)", 0.4660, "0.4660  (old_scans 0.1863 · 134/134)", "teal"),
-        ("v4 Text (231MB GPU text)", 0.3954, "0.3954  (old_scans 0.1863 · 134/134)", "primary"),
-        ("v2 Text (16MB CPU & GPU)", 0.3897, "0.3897  (CPU=GPU exact · 134/134)", "primary"),
-        ("Docling OCR GPU (capped)", 0.2251, "0.2251  (no-base 0.0989 · 64/134)", "other"),
+        ("v1 Paddle (892 MB +math)", 0.5435, "0.5435 (no-base 0.3152 · 134/134)", "teal"),
+        ("v2 Suite (110 MB GPU+math)", 0.4799, "0.4799 (no-base 0.2199 · 134/134)", "primary"),
+        ("v2 Suite (110 MB CPU+math)", 0.4799, "0.4799 (= GPU exact · 134/134)", "primary"),
+        ("v4 Full (1.33 GB GPU+math)", 0.4660, "0.4660 (old_scans 0.1863 · 134/134)", "teal"),
+        ("v4 Text (231 MB GPU)", 0.3954, "0.3954 (old_scans 0.1863 · 134/134)", "primary"),
+        ("v2 Text (16 MB CPU/GPU)", 0.3897, "0.3897 (CPU=GPU exact · 134/134)", "primary"),
+        ("Docling OCR GPU (capped)", 0.2251, "0.2251 (no-base 0.0989 · 64/134)", "other"),
     ]
-    bx = 204
-    bw = pw - 204 - 220
+    bx = 200
+    bw = 56
     for idx, (name, sc, label, kind) in enumerate(ocr_scores):
         ry = py + 62 + idx * 35
         hi = kind != "other"
         if idx == 1:
             body.append(f'  <rect x="28" y="{ry - 5}" width="{pw - 16:.1f}" height="26" rx="5" fill="{INDIGO_SOFT}"/>')
         body.append(
-            f'  <text x="{bx - 10}" y="{ry + 12}" text-anchor="end" class="{"label-hi" if hi else "label"}">{escape(name)}</text>'
+            f'  <text x="{bx - 10}" y="{ry + 12}" text-anchor="end" class="{"label-hi" if hi else "label"}" style="font-size:11.5px">{escape(name)}</text>'
         )
         w = max((sc / 0.60) * bw, 5.0)
         fill = "url(#primaryGrad)" if kind == "primary" else ("url(#tealGrad)" if kind == "teal" else SLATE_BAR)
         cls = "val-hi" if kind == "primary" else ("val-teal" if kind == "teal" else "val")
         body.append(f'  <rect x="{bx}" y="{ry}" width="{w:.1f}" height="16" rx="4" fill="{fill}"/>')
-        body.append(f'  <text x="{bx + w + 8:.1f}" y="{ry + 12}" class="{cls}">{escape(label)}</text>')
+        body.append(f'  <text x="{bx + w + 7:.1f}" y="{ry + 12}" class="{cls}" style="font-size:11px">{escape(label)}</text>')
 
     rx = 20 + pw + 14
     body.extend(card_box(rx, py, pw, ph, "Throughput (pages/s ↑) & Wall Time (GTX 1070 / i7-10700)", "0.3.0 GPU-resident BatchExec & AVX2+FMA CPU speedup"))
 
     ocr_perf = [
-        ("v2 Multi GPU text (0.3.0)", 4.072, "4.072 p/s  |  32.9 s (+41% vs 0.2)", "primary"),
-        ("v2 Multi CPU text (0.3.0)", 1.271, "1.271 p/s  |  105.4 s (599 MB)", "primary"),
-        ("v2 Full GPU+math (0.3.0)", 1.070, "1.070 p/s  |  125.2 s (2.94x vs 0.2)", "teal"),
-        ("v4 Text GPU (0.3.0)", 0.586, "0.586 p/s  |  228.6 s (99.6% GPU)", "primary"),
-        ("v1 Paddle GPU+math (0.3.0)", 0.573, "0.573 p/s  |  234.0 s (3.77x vs 0.2)", "teal"),
-        ("v2 Full CPU+math (0.3.0)", 0.540, "0.540 p/s  |  248.2 s (1.56x vs 0.2)", "teal"),
-        ("v4 Full GPU+math (0.3.0)", 0.282, "0.282 p/s  |  475.3 s (721M · 5GB VRAM)", "other"),
+        ("v2 Multi GPU text", 4.072, "4.072 p/s | 32.9 s (+41% vs 0.2)", "primary"),
+        ("v2 Multi CPU text", 1.271, "1.271 p/s | 105.4 s (599 MB)", "primary"),
+        ("v2 Full GPU+math", 1.070, "1.070 p/s | 125.2 s (2.94x vs 0.2)", "teal"),
+        ("v4 Text GPU", 0.586, "0.586 p/s | 228.6 s (99.6% GPU)", "primary"),
+        ("v1 Paddle GPU+math", 0.573, "0.573 p/s | 234.0 s (3.77x vs 0.2)", "teal"),
+        ("v2 Full CPU+math", 0.540, "0.540 p/s | 248.2 s (1.56x vs 0.2)", "teal"),
+        ("v4 Full GPU+math", 0.282, "0.282 p/s | 475.3 s (663M · 1.33 GB · 5.0 GB VRAM)", "other"),
     ]
-    bx2 = rx + 196
-    bw2 = pw - 196 - 230
+    bx2 = rx + 142
+    bw2 = 70
     for idx, (name, pps, label, kind) in enumerate(ocr_perf):
         ry = py + 62 + idx * 35
         hi = kind != "other"
         if idx == 0:
             body.append(f'  <rect x="{rx + 8:.1f}" y="{ry - 5}" width="{pw - 16:.1f}" height="26" rx="5" fill="{INDIGO_SOFT}"/>')
         body.append(
-            f'  <text x="{bx2 - 10:.1f}" y="{ry + 12}" text-anchor="end" class="{"label-hi" if hi else "label"}">{escape(name)}</text>'
+            f'  <text x="{bx2 - 10:.1f}" y="{ry + 12}" text-anchor="end" class="{"label-hi" if hi else "label"}" style="font-size:11.5px">{escape(name)}</text>'
         )
         w = max((pps / 4.2) * bw2, 5.0)
         fill = "url(#primaryGrad)" if kind == "primary" else ("url(#tealGrad)" if kind == "teal" else SLATE_BAR)
         cls = "val-hi" if kind == "primary" else ("val-teal" if kind == "teal" else "val")
         body.append(f'  <rect x="{bx2:.1f}" y="{ry}" width="{w:.1f}" height="16" rx="4" fill="{fill}"/>')
-        body.append(f'  <text x="{bx2 + w + 8:.1f}" y="{ry + 12}" class="{cls}">{escape(label)}</text>')
+        body.append(f'  <text x="{bx2 + w + 7:.1f}" y="{ry + 12}" class="{cls}" style="font-size:11px">{escape(label)}</text>')
 
     (OUT / "ocr-bench.svg").write_text(svg_doc(width, height, body), encoding="utf-8")
 
@@ -296,7 +296,7 @@ def make_hard_pdfs() -> None:
         ("pymupdf4llm*", 1.31, "1.31 files/s  (640.9 s wall · 841/1089)", False),
     ]
     bx = 116
-    bw = pw - 116 - 278
+    bw = pw - 116 - 294
     for idx, (name, val, label, hi) in enumerate(rows):
         ry = py + 66 + idx * 42
         if hi:
@@ -345,11 +345,11 @@ def make_architecture() -> None:
             "1. SIMD File Core",
             "hw/ & Stream Layer",
             [
-                "64-bit RFC1951 Inflate + 16B copy",
+                "64-bit Inflate + 16B wildcopy",
                 "AVX2/SSSE3 vpshufb PDF lexer",
                 "AVX2 8x8 AAN JPEG IDCT",
                 "Flat SlotTable & xref repair",
-                "PROT_NONE guard-page verified",
+                "PROT_NONE lexer/Flate tests",
             ],
             INDIGO,
             INDIGO_SOFT,
@@ -401,10 +401,10 @@ def make_architecture() -> None:
             "5. Multi-Gen PageOcr",
             "yolowpdf-ocr (CPU / CUDA)",
             [
-                "YolowOCR v4 (721M) & v2 (110M)",
-                "AVX2+FMA CPU + persistent pool",
-                "3-tier PTX sm_61..sm_120 (RTX)",
-                "sm_80+ native BF16 Tensor Core",
+                "v4 (1.45 GB) & v2 (110 MB)",
+                "AVX2+FMA CPU + thread pool",
+                "3-tier PTX: sm_61..sm_120",
+                "sm_80+ BF16 Tensor Core MMA",
                 "GPU-resident Layout + MTP-4",
             ],
             AMBER,

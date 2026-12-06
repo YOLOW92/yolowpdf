@@ -25,8 +25,8 @@ A PDF-to-Markdown library and OCR engine in Rust, extracted from [PageSift](http
 
 ## At a Glance
 
-- **`yolowpdf` (`0.3.0`)**: Pure-Rust PDF parser with runtime-dispatched `hw/` SIMD acceleration (64-bit bit-buffer RFC 1951 Inflate with 16B wildcopy, AVX2/SSSE3 2-nibble `vpshufb` PDF byte-class lexer, AVX2 8×8 AAN JPEG IDCT, AVX2 PNG Up predictor unfiltering — all isolated in `hw/` and verified under Linux MMU `PROT_NONE` guard-page tests), recursive X-Y cut multi-column layout reconstruction, tables, native 2-D LaTeX formulas & matrices (`pmatrix`/`cases`/`\binom` + HMM text/math segmentation), zero-reencode image export, [`yolow64`](https://crates.io/crates/yolow64) **`0.5`** SIMD Base64 Data URL generation (`PdfImage::data_url`), and scanned-page detection. **Zero model dependencies.**
-- **`yolowpdf-ocr` (`0.3.0`)**: Pure-Rust OCR engine on CPU (**AVX2+FMA GEMM microkernel + persistent thread pool + streaming BF16 safetensors**) and **universal NVIDIA CUDA** (**3-tier embedded PTX covering Pascal `sm_61`, Volta/Turing RTX 20 `sm_70/75`, and Ampere/Ada/Hopper/Blackwell RTX 30/40/50 `sm_80..sm_120` with native BF16 Tensor Core MMA**, SM-count adaptive tiling, and 100% GPU-resident Det/Rec/Layout/Formula execution). Routes `Quality::Accurate` to the converged 5-model [**`YolowOCR-Suite v4`**](https://huggingface.co/YOLOW92/yolowocr-v4) (Apache-2.0, 720.77M params / 1,445.1 MB BF16), `Quality::Fast` to [**`YolowOCR-Suite v2`**](https://huggingface.co/YOLOW92/yolowocr-v2) (MIT, 109.6 MB), and `Quality::Auto` by free VRAM (≥ 2.5 GiB → `v4`, else `v2`), with full compatibility for upstream `PP-OCRv6` / `PP-DocLayoutV3` / `PP-FormulaNet_plus-L`.
+- **`yolowpdf` (`0.3.0`)**: Pure-Rust PDF parser with runtime-dispatched `hw/` SIMD acceleration (64-bit bit-buffer RFC 1951 Inflate with 16B wildcopy, AVX2/SSSE3 2-nibble `vpshufb` PDF byte-class lexer, AVX2 8×8 AAN JPEG IDCT, AVX2 PNG Up predictor unfiltering — all isolated in `hw/`, with Linux MMU `PROT_NONE` guard-page boundary tests covering the lexer and `FlateDecode` extraction path), recursive X-Y cut multi-column layout reconstruction, tables, native 2-D LaTeX formulas & matrices (`pmatrix`/`cases`/`\binom` + HMM text/math segmentation), zero-reencode image export, [`yolow64`](https://crates.io/crates/yolow64) **`0.5`** SIMD Base64 Data URL generation (`PdfImage::data_url`), and scanned-page detection. **Zero model dependencies.**
+- **`yolowpdf-ocr` (`0.3.0`)**: Pure-Rust OCR engine on CPU (**AVX2+FMA GEMM microkernel + persistent thread pool + streaming BF16 safetensors**) and **universal NVIDIA CUDA** (**3-tier embedded PTX covering Pascal `sm_61`, Volta/Turing RTX 20 `sm_70/75`, and Ampere/Ada/Hopper/Blackwell RTX 30/40/50 `sm_80..sm_120` with native BF16 Tensor Core MMA**, SM-count adaptive tiling, and 100% GPU-resident Det/Rec/Layout/Formula execution). Routes `Quality::Accurate` to the converged [**`YolowOCR-Suite v4`**](https://huggingface.co/YOLOW92/yolowocr-v4) (Apache-2.0, 663M / 1,329 MB multilingual 4-model suite; 721M / 1,445.1 MB all 5 models), `Quality::Fast` to [**`YolowOCR-Suite v2`**](https://huggingface.co/YOLOW92/yolowocr-v2) (MIT, 109.6 MB multilingual 4-model suite / 115.8 MB all 5 models), and `Quality::Auto` by free VRAM (≥ 2.5 GiB → `v4`, else `v2`), with full compatibility for upstream `PP-OCRv6` / `PP-DocLayoutV3` / `PP-FormulaNet_plus-L`.
 - **Minimal API**: `extract`, `extract_with`, and the `PageOcr` trait.
 - **Permissive & Self-Contained**: Runtime dependencies are permissive; the PDF core has no native library and no model runtime.
 - **Toolchain & License**: Rust 1.89 or newer, edition 2024. MIT licensed (see [LICENSE](LICENSE), [THIRD-PARTY.md](THIRD-PARTY.md), and [UPSTREAM.md](UPSTREAM.md)).
@@ -35,7 +35,7 @@ A PDF-to-Markdown library and OCR engine in Rust, extracted from [PageSift](http
 
 PageSift is a crawler and content-extraction engine. Its PDF path began with a simple requirement: take a PDF found in the wild and return clean Markdown, without installing a native PDF stack on every machine.
 
-The files were not clean. They had broken `xref` tables, object streams, encrypted streams, CID fonts without a `ToUnicode` map, multi-column layouts, tables, 2-D math formulas, images, and scanned pages. Handling them grew into a standalone PDF reader: file structure, fonts, layout, tables, math, images, and a hook for OCR. Scanned pages then needed an OCR engine, which became the second crate—paired with our open-source BF16 model suites on Hugging Face ([`YOLOW92/yolowocr-v4`](https://huggingface.co/YOLOW92/yolowocr-v4), [`YOLOW92/yolowocr-v2`](https://huggingface.co/YOLOW92/yolowocr-v2)).
+The files were not clean. They had broken `xref` tables, object streams, encrypted streams, CID fonts without a `ToUnicode` map, multi-column layouts, tables, 2-D math formulas, images, and scanned pages. Handling them grew into a standalone PDF reader: file structure, fonts, layout, tables, math, images, and a hook for OCR. Scanned pages then needed an OCR engine, which became the second crate—paired with our open-source BF16 model suites on Hugging Face (Apache-2.0 [`YOLOW92/yolowocr-v4`](https://huggingface.co/YOLOW92/yolowocr-v4) and from-scratch MIT [`YOLOW92/yolowocr-v2`](https://huggingface.co/YOLOW92/yolowocr-v2)).
 
 That work became `yolowpdf`: the PDF reader and OCR engine extracted from PageSift 1.2.4 (commit `07a7053e`), now in an independent MIT-licensed workspace (and used upstream by PageSift as a dependency). The core handles documents with a text layer; the optional OCR crate gives scanned pages a path through the same interface. Neither a fast parse nor nonempty output guarantees that a difficult page was understood.
 
@@ -59,7 +59,7 @@ yolowpdf-ocr = "0.3"
 
 All BF16 safetensors models are trained with permissive open-source licenses and published on Hugging Face:
 
-### 1. [`YOLOW92/yolowocr-v4`](https://huggingface.co/YOLOW92/yolowocr-v4) — Flagship XL/Ultra Suite (`Quality::Accurate`, Apache-2.0, 720.77M / 1,445.1 MB)
+### 1. [`YOLOW92/yolowocr-v4`](https://huggingface.co/YOLOW92/yolowocr-v4) — Flagship XL/Ultra Suite (`Quality::Accurate`, Apache-2.0, 662.8M / 1,328.7 MB multilingual 4-model suite · 720.8M / 1,445.1 MB all 5 models)
 
 | Model Directory | Task | Architecture & Input | Params / Size (BF16) | Validation Metric |
 |---|---|---|---:|---|
@@ -69,7 +69,7 @@ All BF16 safetensors models are trained with permissive open-source licenses and
 | `layout_v4_xl/` | Document Layout | HGNetV2-B6 `800×800`, `d=384`, 8L Dec (`14k`) | 116.96M / **235.0 MB** | `F1_all=0.9319`, `F1_formula=0.9807`, `plain_fp=0.00/pg` |
 | `formula_v4_ultra/` | LaTeX Formula Recognition | 24L SAM-ViT-Large `448×896` + 12L Dec + MTP-4 (`20k`) | 430.98M / **863.1 MB** | `mean_sim=0.8730`, `spe=0.9407`, `hwe=0.8819`, `tau=4.43×` |
 
-### 2. [`YOLOW92/yolowocr-v2`](https://huggingface.co/YOLOW92/yolowocr-v2) — Compact Lightweight Suite (`Quality::Fast`, MIT, 109.6 MB full)
+### 2. [`YOLOW92/yolowocr-v2`](https://huggingface.co/YOLOW92/yolowocr-v2) — Compact Lightweight Suite (`Quality::Fast`, MIT, 109.6 MB multilingual 4-model suite / 115.8 MB all 5 models)
 
 | Model Directory | Task | Input | Size (BF16) | Notes |
 |---|---|---|---:|---|
@@ -92,11 +92,11 @@ Pinned revisions, file sizes, and SHA-256 digests for `V4_*`, `V2_*`, `V3_*`, an
 
 ## Universal NVIDIA GPU Architecture Support (`yolowpdf-gpu`)
 
-`yolowpdf-gpu` loads PTX via the CUDA driver API (`libcuda.so.1` / `nvcuda.dll`) at runtime — **no CUDA toolkit installation required** — and embeds 3 compiled PTX tiers (verified with **0 bytes stack frame / 0 register spills** across all 9 target architectures via CUDA 13.0 `cuLinkCreate_v2`):
+`yolowpdf-gpu` loads PTX on Linux at runtime via `dlopen("libcuda.so.1")` through the CUDA driver API — **no CUDA toolkit installation required** (non-Unix platforms are unsupported and fall back to CPU) — and embeds 3 compiled PTX tiers whose PTX→SASS linking is verified with **0 bytes stack frame / 0 register spills** in compiled SASS across all 9 target architectures (`sm_61`..`sm_120`) via CUDA 13.0 `cuLinkCreate_v2`:
 
 | PTX Tier | Target NVIDIA Architectures | Key Kernel Features |
 |---|---|---|
-| `kernels_sm61.ptx` | Pascal (`sm_61`: GTX 1060 / 1070 / 1080 Ti / P40) | Zero-spill FP32 tiled GEMM, fused LayerNorm/GELU/Softmax/RoPE, GPU-resident `BatchExec` |
+| `kernels_sm61.ptx` | Pascal (`sm_61`: GTX 1060 / 1070 / 1080 Ti / P40) | Zero-spill FP32 tiled GEMM, LayerNorm/GELU/Softmax & fused attention kernels, GPU-resident `BatchExec` |
 | `kernels_sm70.ptx` | Volta & Turing (`sm_70`, `sm_75`: V100 / T4 / RTX 2060–2080 Ti) | Independent thread scheduling (`shfl.sync`), SM-count adaptive tiling |
 | `kernels_sm80.ptx` | Ampere, Ada, Hopper & Blackwell (`sm_80/86/89/90/100/120`: A100 / L4 / H100 / B200 / RTX 30 / 40 / 50) | **Native BF16 Tensor Core MMA** (`mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32`), startup MMA self-test, automatic fallback to `sm_70` on older drivers |
 
@@ -186,7 +186,7 @@ Concurrency is document-level: one `extract_with` call processes one document; r
 
 ## Performance
 
-These exploratory runs use public olmOCR-bench data on one machine (`i7-10700` 8C/16T, 15 GB RAM, `GTX 1070` 8 GB `sm_61`). All `0.3.0` rows are from the [2026-12-02 grand benchmark report](benchmarks/results/2026-12-02/report.md); prior `0.2.x` / `0.1.2` and competitor rows are from the [2026-11-26](benchmarks/results/2026-11-26/report.md) and [2026-11-09](benchmarks/results/2026-11-09/report.md) reports on the same machine. Peak MB is the largest per-worker cgroup memory peak, not total RSS.
+These exploratory runs use public olmOCR-bench data on one machine (`i7-10700` 8C/16T, 15 GB RAM, `GTX 1070` 8 GB `sm_61`). All `0.3.0` rows report the 3-run median from the [2026-12-02 grand benchmark report](benchmarks/results/2026-12-02/report.md) (note: the archived `olmocr-all-summary.json` and `pdfjs-summary.json` under `benchmarks/results/2026-12-02/` record the fastest individual run, while median summaries are in `report.md`); prior `0.2.x` / `0.1.2` and competitor rows are from the [2026-11-26](benchmarks/results/2026-11-26/report.md) and [2026-11-09](benchmarks/results/2026-11-09/report.md) reports on the same machine. Peak MB is the largest per-worker cgroup memory peak, not total RSS.
 
 Docling ran last with a time cap; unfinished pages count as failed tests, so its reported scores combine completion and quality. Scoring used `YOLOWPDF_FAST_MATH=1` (an unverified math prefilter), so these are **not certified official scores**. Higher completion, throughput, and score are better; lower time and memory are better.
 
@@ -196,14 +196,14 @@ Docling ran last with a time cap; unfinished pages count as failed tests, so its
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **yolowpdf 0.3.0** (`hw/` SIMD, median of 3) | **1269/1269** | **0.481** | **2,637** | **2.78** | **7.18** | **24.0** | **0.695** | **0.634** |
 | yolowpdf 0.2.0 (2026-11-26) | 1269/1269 | 0.562 | 2,256 | 3.4 | 10.1 | 37.8 | 0.695 | 0.634 |
-| yolowpdf 0.1.2 (2026-11-09) | 1269/1269 | 0.668 | 1,900 | 3.2 | 9.0 | 24.0 | 0.592 | 0.510 |
+| yolowpdf 0.1.2 (2026-11-09) | 1269/1269 | 0.668 | 1,900 | 3.2 | 9.0 | 24.3 | 0.592 | 0.510 |
 | pypdf | 1213/1269 | 15.285 | 79.4 | 73.9 | 233.5 | 186 | 0.385 | 0.271 |
 | MarkItDown | 1204/1269 | 88.469 | 13.6 | 172.8 | 518.2 | 1,171 | 0.373 | 0.258 |
 | pymupdf4llm | 1213/1269 | 184.933 | 6.56 | 845.6 | 1,980.5 | 600 | 0.489 | 0.396 |
 | Docling GPU (capped) | 589/1269 | 185.150 | 3.18 | 364.2 | 1,823.8 | 2,323 | 0.116 | 0.046 |
 | Docling CPU (capped) | 89/1269 | 185.840 | 0.48 | 1,317.1 | 12,149.1 | 2,745 | 0.012 | 0.000 |
 
-In `0.3.0`, born-digital throughput rises **+16.9%** over `0.2.0` (`0.562 s → 0.481 s`), p50/p95 drop **-18.2% / -28.9%**, and peak worker RAM drops **-36.6%** (`37.8 → 24.0 MB`) with **100% bit-exact score** (`5,170` passed: `arxiv_math 0.6505`, `headers_footers 0.7316`, `multi_column 0.7161`, `table_tests 0.5930`, `long_tiny_text 0.4796`, `baseline 0.9992`).
+In `0.3.0`, born-digital throughput rises **+16.9%** over `0.2.0` (`0.562 s → 0.481 s`), p50/p95 drop **-18.2% / -28.9%**, and peak worker RAM drops **-36.5%** (`37.8 → 24.0 MB`, or `-36.6%` unrounded at `23.95 MB`) with **100% bit-exact score** (`5,170` passed: `arxiv_math 0.6505`, `headers_footers 0.7316`, `multi_column 0.7161`, `table_tests 0.5930`, `long_tiny_text 0.4796`, `baseline 0.9992`).
 
 ### 2. Scanned PDFs & Math OCR (CPU & GPU): `old_scans` + `old_scans_math` (134 Pages, 1,118 Tests)
 
@@ -218,12 +218,12 @@ In `0.3.0`, born-digital throughput rises **+16.9%** over `0.2.0` (`0.562 s → 
 | **yolowpdf-ocr 0.3.0** | **v2 Full (110 MB), GPU + math** (`4w`, 99.7% GPU) | **134/134** | **125.224** | **1.070** | 789 | **0.4799** | **0.2199** | 0.1559 | **0.2838** |
 | **yolowpdf-ocr 0.3.0** | **v2 Full (110 MB), CPU + math** (`7w`, AVX2+FMA) | **134/134** | **248.199** | **0.540** | 712 | **0.4799** | **0.2199** | 0.1559 | **0.2838** |
 | **yolowpdf-ocr 0.3.0** | **v4 XL+Ultra (231 MB), GPU text** (`2w`, 99.6% GPU) | **134/134** | 228.624 | 0.586 | 987 | **0.3954** | **0.0932** | **0.1863** | 0.0000 |
-| **yolowpdf-ocr 0.3.0** | **v4 Full (1,329 MB), GPU + math** (`1w`, 5.0 GB VRAM) | **134/134** | 475.327 | 0.282 | 2,259 | **0.4660** | **0.1991** | **0.1863** | 0.2118 |
+| **yolowpdf-ocr 0.3.0** | **v4 Full (663M / 1,329 MB), GPU + math** (`1w`, 5.0 GB VRAM) | **134/134** | 475.327 | 0.282 | 2,259 | **0.4660** | **0.1991** | **0.1863** | 0.2118 |
 | **yolowpdf-ocr 0.3.0** | **Upstream Paddle v1 (892 MB), GPU + math** (`2w`) | **134/134** | **234.015** | **0.573** | 1,919 | **0.5435** | **0.3152** | **0.2243** | **0.4061** |
 | yolowpdf-ocr 0.2.0 | v2 Full (110 MB), GPU + math (prior) | 134/134 | 367.664 | 0.364 | 939 | 0.4799 | 0.2199 | 0.1559 | 0.2838 |
 | yolowpdf-ocr 0.2.0 | v2 Full (110 MB), CPU + math (prior) | 134/134 | 388.367 | 0.345 | 831 | 0.4799 | 0.2199 | 0.1559 | 0.2838 |
 | yolowpdf-ocr 0.2.0 | Upstream Paddle v1 (892 MB), GPU + math (prior) | 134/134 | 882.395 | 0.152 | 2,225 | 0.5428 | 0.3143 | 0.2224 | 0.4061 |
-| Docling OCR GPU (capped) | default (cap 154.8 s) | 64/134 | 155.163 | 0.410 | 4,083 | 0.2251 | 0.0989 | 0.1977 | 0.0000 |
+| Docling OCR GPU (capped) | default (cap 154.8 s) | 64/134 | 155.163 | 0.412 | 4,083 | 0.2251 | 0.0989 | 0.1977 | 0.0000 |
 | Docling OCR CPU (capped) | default (cap 154.8 s) | 14/134 | 155.749 | 0.090 | 2,543 | 0.0519 | 0.0257 | 0.0513 | 0.0000 |
 
 Key takeaways from `0.3.0`:
@@ -233,7 +233,7 @@ Key takeaways from `0.3.0`:
   - **GPU text (`v2` Multi):** **+41.4% faster** (`46.5 s → 32.9 s`, **`4.072 pages/s`**).
   - **CPU + math (`v2` Full):** **1.56× faster** on pure CPU (`388.4 s → 248.2 s`, peak RAM `-14%`) via AVX2+FMA GEMM microkernels and persistent thread pool.
 - **CPU vs GPU quality parity:** `v2` text (`0.3897`, 223/1,118 passed) and `v2` full+math (`0.4799`, 346/1,118 passed) achieve **100.00% identical scores on CPU and GPU**; `v4` full+math spot-checks (`old_scans_math/1_pg10.pdf`, `2_pg349.pdf`) are **byte-for-byte identical** between CPU and GPU.
-- **`YolowOCR-Suite v4` strengths & transparent trade-offs:** `layout_v4_xl` cuts plain-text false-positive `$$` blocks from `600` (`v2`) to **`1` across 98 plain-text pages** (`0.01/pg`), preserving `old_scans` at **`0.1863 → 0.1863`** (+3.04 pp over `v2-math` `0.1559`); on GTX 1070 (`sm_61`, FP32-only), the full 721M v4 suite fits inside `5.0 GB` VRAM with 0 fallbacks (and scales further on RTX 30/40/50 via `sm_80+` native BF16 Tensor Cores). On dense exercise-list math scans, `layout_v4_xl` is more conservative on box recall (`old_scans_math 0.2118`, vs `0.3100` for `formula_v4_ultra` paired with `PP-DocLayoutV3`); users seeking maximum math recall can select `ModelSuite::Paddle` (now `234 s` on `0.3.0`, 3.77× faster). Full diagnostics in [benchmarks/results/2026-12-02/report.md](benchmarks/results/2026-12-02/report.md).
+- **`YolowOCR-Suite v4` strengths & transparent trade-offs:** `layout_v4_xl` cuts plain-text false-positive `$$` blocks from `600` (`v2`) to **`1` across 98 plain-text pages** (`0.01/pg`), preserving `old_scans` at **`0.1863 → 0.1863`** (+3.04 pp over `v2-math` `0.1559`); on GTX 1070 (`sm_61`, FP32-only), the benchmarked 4-model `v4 Full` pipeline (`det` + multilingual `rec` + `layout` + `formula`, **663M params / 1,329 MB**, excluding the 58M dedicated Latin recognizer; all 5 published models total 721M / 1,445.1 MB) fits inside `5.0 GB` VRAM with 0 fallbacks (and scales further on RTX 30/40/50 via `sm_80+` native BF16 Tensor Cores). On dense exercise-list math scans, `layout_v4_xl` is more conservative on box recall (`old_scans_math 0.2118`, vs `0.3100` for `formula_v4_ultra` paired with `PP-DocLayoutV3`); users seeking maximum math recall can select `ModelSuite::Paddle` + `Quality::Fast` (the 892 MB `small` combination benchmarked at `234 s` on `0.3.0`, 3.77× faster; `Quality::Auto` defaults to the `medium` combination when ≥ 2.5 GiB free VRAM is available). Full diagnostics in [benchmarks/results/2026-12-02/report.md](benchmarks/results/2026-12-02/report.md).
 
 ### 3. Stress & Hard PDFs (CPU): `pdf.js` Corpus (1,089 Files)
 
@@ -243,8 +243,8 @@ Key takeaways from `0.3.0`:
 
 | Tool | Completed ↑ | Wall s ↓ | Files/s ↑ | p50 ms ↓ | Peak MB ↓ |
 |:---|---:|---:|---:|---:|---:|
-| **yolowpdf 0.3.0** (median of 3) | 830/1089 | **0.709** | **1,170** | **0.54** | **101** |
-| yolowpdf 0.2.0 (2026-11-26, median of 3) | 830/1089 | 0.737 | 1,126 | 0.2 | 102 |
+| **yolowpdf 0.3.0** (median of 3) | 830/1089 | **0.709** | **1,170** | 0.54 | **101** |
+| yolowpdf 0.2.0 (2026-11-26, median of 3) | 830/1089 | 0.737 | 1,126 | **0.2** | 102 |
 | pymupdf4llm | 841/1089 | 640.861 | 1.31 | 445.3 | 4,094 |
 
 The `pymupdf4llm` `pdf.js` run used an NTFS mount; the runs had different I/O conditions and are not a controlled comparison.
@@ -257,7 +257,7 @@ The `pymupdf4llm` `pdf.js` run used an NTFS mount; the runs had different I/O co
   <img src="docs/figures/architecture.svg" alt="yolowpdf 0.3.0 5-Stage Architecture" width="100%">
 </p>
 
-1. **SIMD file core.** Flat direct-indexed `SlotTable`, `xref` tables and streams, object streams, damaged-file repair, encryption, AVX2/SSSE3 2-nibble `vpshufb` lexer, self-written 64-bit bit-buffer RFC 1951 Flate/Brotli, AVX2 8×8 AAN JPEG IDCT, JPEG 2000, JBIG2, CCITT, PNG (AVX2 Up predictor), TIFF, and WebP images.
+1. **SIMD file core.** Flat direct-indexed `SlotTable`, `xref` tables and streams, object streams, damaged-file repair, encryption, AVX2/SSSE3 2-nibble `vpshufb` lexer, self-written 64-bit bit-buffer RFC 1951 Flate plus pure-Rust Brotli (`brotli-decompressor`), AVX2 8×8 AAN JPEG IDCT, JPEG 2000, JBIG2, CCITT, PNG (AVX2 Up predictor), TIFF, and WebP images.
 2. **Fonts and text.** Type1, TrueType, CFF, Type3, CID fonts, `ToUnicode`, predefined CMaps, CJK collections without `ToUnicode`, CTAN `mathabx` / `CMBR*` math font support, glyph widths, and text matrices.
 3. **Layout.** Paragraphs, headings, recursive X-Y cut multi-column reading order, headers and footers, lists, figures, and page-quality checks.
 4. **Tables, math, and images.** Ruled grids, booktabs-style rules, borderless alignment; native 2-D LaTeX formula, fraction, radical, matrix, and binomial reconstruction with Viterbi HMM prose/math segmentation; original-encoding image export and [`yolow64`](https://crates.io/crates/yolow64) `0.5` SIMD Base64 Data URL encoding.
@@ -270,7 +270,7 @@ The core crate never depends on a model runtime. The OCR crate is optional.
 ## Correctness and Limits
 
 - Every input is bounded: input size, page count, decompressed stream size, and per-file time. `page_limit` processes only the first N pages.
-- All `unsafe` SIMD kernels in `yolowpdf` live strictly inside `crates/yolowpdf/src/hw/` under `#![deny(unsafe_op_in_unsafe_fn)]`, with Linux MMU `PROT_NONE` guard-page boundary tests (`crates/yolowpdf/tests/safety.rs`) proving zero over-reads.
+- All `unsafe` SIMD kernels in `yolowpdf` live strictly inside `crates/yolowpdf/src/hw/` under `#![deny(unsafe_op_in_unsafe_fn)]`, with Linux MMU `PROT_NONE` guard-page boundary tests (`crates/yolowpdf/tests/safety.rs`) covering the lexer and `FlateDecode` extraction path against over-reads.
 - Stream filters (`ASCII85`, `ASCIIHex`, `RunLength`, `Crypt`, and `PNG`/`TIFF` predictors) verify output budgets before reserving or resizing buffers.
 - Parser panics are caught in `extract_with`; malformed files return `Error`.
 - Scanned-page detection, OCR status, and GPU fallbacks/partial failures are attached to the returned document, not swallowed.
@@ -291,6 +291,17 @@ The core crate never depends on a model runtime. The OCR crate is optional.
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+## `yolow*` Ecosystem
+
+All `yolow*` crates are independent, MIT-licensed pure-Rust libraries (Rust 1.89+, zero C toolchain dependencies) that power [PageSift](https://github.com/YOLOW92/pagesift) and can be used standalone:
+
+- [`yolow64`](https://github.com/YOLOW92/yolow64) — SIMD/assembly Base64 codec (AVX-512 / AVX2 / NEON, streaming & parallel)
+- [`yolowzstd`](https://github.com/YOLOW92/yolowzstd) — Hardware-accelerated Zstandard (RFC 8878) codec with multi-core parallel frames
+- [`yolowhtml`](https://github.com/YOLOW92/yolowhtml) — Zero-copy Arena HTML5 parser, two-stage main-content extractor & Markdown engine
+- [`yolowpdf`](https://github.com/YOLOW92/yolowpdf) — SIMD PDF-to-Markdown library & pure-Rust CUDA/CPU OCR engine *(this crate)*
+- [`yolowdoc`](https://github.com/YOLOW92/yolowdoc) — Pure-Rust Office, e-book, archive, email & database document-to-Markdown parsers
+- [`yolowsyntax`](https://github.com/YOLOW92/yolowsyntax) — Hardware-accelerated tree-sitter runtime & 41-language code outline extractor
 
 ## License
 

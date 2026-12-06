@@ -5,7 +5,7 @@ Machine: Intel Core i7-10700 (8 cores / 16 threads), 15 GB RAM, NVIDIA GTX 1070
 
 | Tool | Version | Environment | Notes |
 |---|---|---|---|
-| yolowpdf | 0.3.0, this workspace | `target/release/examples/bench_worker` | fat LTO, AVX2/SSSE3/NEON `hw/` SIMD (inflate/lexer/IDCT), `yolow64 0.5.2`, 16 processes |
+| yolowpdf | 0.3.0, this workspace | `target/release/examples/bench_worker` | fat LTO, AVX2/SSSE3 `hw/` SIMD (inflate/lexer/IDCT), `yolow64 0.5.2`, 16 processes |
 | yolowpdf-ocr | 0.3.0, this workspace | `target/release/examples/bench_ocr_worker` | YolowOCR-Suite v4/v3/v2 BF16 & PP-OCRv6; AVX2+FMA CPU or multi-gen CUDA PTX (`sm_61..sm_120`) |
 | pymupdf4llm | pymupdf 1.28.2 | `~/pagesift-bench-env/tools/py` | `to_markdown` defaults |
 | pypdf | 6.21.2 | same | `PdfReader` + `extract_text` |

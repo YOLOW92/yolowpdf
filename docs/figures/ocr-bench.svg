@@ -52,51 +52,51 @@
   <rect x="20" y="84" width="493.0" height="321" rx="10" fill="#ffffff" stroke="#e2e8f0" filter="url(#cardShadow)"/>
   <text x="38" y="109" class="panel-title">OCR Score ↑ (CPU &amp; GPU Parity Verified)</text>
   <text x="38" y="127" class="panel-sub">134 scanned pages · 0 fallbacks · Unfinished capped pages = 0</text>
-  <text x="194" y="158" text-anchor="end" class="label-hi">v1 Paddle (892MB GPU+math)</text>
-  <rect x="204" y="146" width="62.5" height="16" rx="4" fill="url(#tealGrad)"/>
-  <text x="274.5" y="158" class="val-teal">0.5435  (no-base 0.3152 · 134/134)</text>
+  <text x="190" y="158" text-anchor="end" class="label-hi" style="font-size:11.5px">v1 Paddle (892 MB +math)</text>
+  <rect x="200" y="146" width="50.7" height="16" rx="4" fill="url(#tealGrad)"/>
+  <text x="257.7" y="158" class="val-teal" style="font-size:11px">0.5435 (no-base 0.3152 · 134/134)</text>
   <rect x="28" y="176" width="477.0" height="26" rx="5" fill="#eef2ff"/>
-  <text x="194" y="193" text-anchor="end" class="label-hi">v2 Suite (110MB GPU+math)</text>
-  <rect x="204" y="181" width="55.2" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="267.2" y="193" class="val-hi">0.4799  (no-base 0.2199 · 134/134)</text>
-  <text x="194" y="228" text-anchor="end" class="label-hi">v2 Suite (110MB CPU+math)</text>
-  <rect x="204" y="216" width="55.2" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="267.2" y="228" class="val-hi">0.4799  (= GPU exact · 134/134)</text>
-  <text x="194" y="263" text-anchor="end" class="label-hi">v4 Flagship (1.3GB GPU+math)</text>
-  <rect x="204" y="251" width="53.6" height="16" rx="4" fill="url(#tealGrad)"/>
-  <text x="265.6" y="263" class="val-teal">0.4660  (old_scans 0.1863 · 134/134)</text>
-  <text x="194" y="298" text-anchor="end" class="label-hi">v4 Text (231MB GPU text)</text>
-  <rect x="204" y="286" width="45.5" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="257.5" y="298" class="val-hi">0.3954  (old_scans 0.1863 · 134/134)</text>
-  <text x="194" y="333" text-anchor="end" class="label-hi">v2 Text (16MB CPU &amp; GPU)</text>
-  <rect x="204" y="321" width="44.8" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="256.8" y="333" class="val-hi">0.3897  (CPU=GPU exact · 134/134)</text>
-  <text x="194" y="368" text-anchor="end" class="label">Docling OCR GPU (capped)</text>
-  <rect x="204" y="356" width="25.9" height="16" rx="4" fill="#94a3b8"/>
-  <text x="237.9" y="368" class="val">0.2251  (no-base 0.0989 · 64/134)</text>
+  <text x="190" y="193" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Suite (110 MB GPU+math)</text>
+  <rect x="200" y="181" width="44.8" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="251.8" y="193" class="val-hi" style="font-size:11px">0.4799 (no-base 0.2199 · 134/134)</text>
+  <text x="190" y="228" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Suite (110 MB CPU+math)</text>
+  <rect x="200" y="216" width="44.8" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="251.8" y="228" class="val-hi" style="font-size:11px">0.4799 (= GPU exact · 134/134)</text>
+  <text x="190" y="263" text-anchor="end" class="label-hi" style="font-size:11.5px">v4 Full (1.33 GB GPU+math)</text>
+  <rect x="200" y="251" width="43.5" height="16" rx="4" fill="url(#tealGrad)"/>
+  <text x="250.5" y="263" class="val-teal" style="font-size:11px">0.4660 (old_scans 0.1863 · 134/134)</text>
+  <text x="190" y="298" text-anchor="end" class="label-hi" style="font-size:11.5px">v4 Text (231 MB GPU)</text>
+  <rect x="200" y="286" width="36.9" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="243.9" y="298" class="val-hi" style="font-size:11px">0.3954 (old_scans 0.1863 · 134/134)</text>
+  <text x="190" y="333" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Text (16 MB CPU/GPU)</text>
+  <rect x="200" y="321" width="36.4" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="243.4" y="333" class="val-hi" style="font-size:11px">0.3897 (CPU=GPU exact · 134/134)</text>
+  <text x="190" y="368" text-anchor="end" class="label" style="font-size:11.5px">Docling OCR GPU (capped)</text>
+  <rect x="200" y="356" width="21.0" height="16" rx="4" fill="#94a3b8"/>
+  <text x="228.0" y="368" class="val" style="font-size:11px">0.2251 (no-base 0.0989 · 64/134)</text>
   <rect x="527.0" y="84" width="493.0" height="321" rx="10" fill="#ffffff" stroke="#e2e8f0" filter="url(#cardShadow)"/>
   <text x="545.0" y="109" class="panel-title">Throughput (pages/s ↑) &amp; Wall Time (GTX 1070 / i7-10700)</text>
   <text x="545.0" y="127" class="panel-sub">0.3.0 GPU-resident BatchExec &amp; AVX2+FMA CPU speedup</text>
   <rect x="535.0" y="141" width="477.0" height="26" rx="5" fill="#eef2ff"/>
-  <text x="713.0" y="158" text-anchor="end" class="label-hi">v2 Multi GPU text (0.3.0)</text>
-  <rect x="723.0" y="146" width="65.0" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="796.0" y="158" class="val-hi">4.072 p/s  |  32.9 s (+41% vs 0.2)</text>
-  <text x="713.0" y="193" text-anchor="end" class="label-hi">v2 Multi CPU text (0.3.0)</text>
-  <rect x="723.0" y="181" width="20.3" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="751.3" y="193" class="val-hi">1.271 p/s  |  105.4 s (599 MB)</text>
-  <text x="713.0" y="228" text-anchor="end" class="label-hi">v2 Full GPU+math (0.3.0)</text>
-  <rect x="723.0" y="216" width="17.1" height="16" rx="4" fill="url(#tealGrad)"/>
-  <text x="748.1" y="228" class="val-teal">1.070 p/s  |  125.2 s (2.94x vs 0.2)</text>
-  <text x="713.0" y="263" text-anchor="end" class="label-hi">v4 Text GPU (0.3.0)</text>
-  <rect x="723.0" y="251" width="9.3" height="16" rx="4" fill="url(#primaryGrad)"/>
-  <text x="740.3" y="263" class="val-hi">0.586 p/s  |  228.6 s (99.6% GPU)</text>
-  <text x="713.0" y="298" text-anchor="end" class="label-hi">v1 Paddle GPU+math (0.3.0)</text>
-  <rect x="723.0" y="286" width="9.1" height="16" rx="4" fill="url(#tealGrad)"/>
-  <text x="740.1" y="298" class="val-teal">0.573 p/s  |  234.0 s (3.77x vs 0.2)</text>
-  <text x="713.0" y="333" text-anchor="end" class="label-hi">v2 Full CPU+math (0.3.0)</text>
-  <rect x="723.0" y="321" width="8.6" height="16" rx="4" fill="url(#tealGrad)"/>
-  <text x="739.6" y="333" class="val-teal">0.540 p/s  |  248.2 s (1.56x vs 0.2)</text>
-  <text x="713.0" y="368" text-anchor="end" class="label">v4 Full GPU+math (0.3.0)</text>
-  <rect x="723.0" y="356" width="5.0" height="16" rx="4" fill="#94a3b8"/>
-  <text x="736.0" y="368" class="val">0.282 p/s  |  475.3 s (721M · 5GB VRAM)</text>
+  <text x="659.0" y="158" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Multi GPU text</text>
+  <rect x="669.0" y="146" width="67.9" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="743.9" y="158" class="val-hi" style="font-size:11px">4.072 p/s | 32.9 s (+41% vs 0.2)</text>
+  <text x="659.0" y="193" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Multi CPU text</text>
+  <rect x="669.0" y="181" width="21.2" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="697.2" y="193" class="val-hi" style="font-size:11px">1.271 p/s | 105.4 s (599 MB)</text>
+  <text x="659.0" y="228" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Full GPU+math</text>
+  <rect x="669.0" y="216" width="17.8" height="16" rx="4" fill="url(#tealGrad)"/>
+  <text x="693.8" y="228" class="val-teal" style="font-size:11px">1.070 p/s | 125.2 s (2.94x vs 0.2)</text>
+  <text x="659.0" y="263" text-anchor="end" class="label-hi" style="font-size:11.5px">v4 Text GPU</text>
+  <rect x="669.0" y="251" width="9.8" height="16" rx="4" fill="url(#primaryGrad)"/>
+  <text x="685.8" y="263" class="val-hi" style="font-size:11px">0.586 p/s | 228.6 s (99.6% GPU)</text>
+  <text x="659.0" y="298" text-anchor="end" class="label-hi" style="font-size:11.5px">v1 Paddle GPU+math</text>
+  <rect x="669.0" y="286" width="9.5" height="16" rx="4" fill="url(#tealGrad)"/>
+  <text x="685.5" y="298" class="val-teal" style="font-size:11px">0.573 p/s | 234.0 s (3.77x vs 0.2)</text>
+  <text x="659.0" y="333" text-anchor="end" class="label-hi" style="font-size:11.5px">v2 Full CPU+math</text>
+  <rect x="669.0" y="321" width="9.0" height="16" rx="4" fill="url(#tealGrad)"/>
+  <text x="685.0" y="333" class="val-teal" style="font-size:11px">0.540 p/s | 248.2 s (1.56x vs 0.2)</text>
+  <text x="659.0" y="368" text-anchor="end" class="label" style="font-size:11.5px">v4 Full GPU+math</text>
+  <rect x="669.0" y="356" width="5.0" height="16" rx="4" fill="#94a3b8"/>
+  <text x="681.0" y="368" class="val" style="font-size:11px">0.282 p/s | 475.3 s (663M · 1.33 GB · 5.0 GB VRAM)</text>
 </svg>

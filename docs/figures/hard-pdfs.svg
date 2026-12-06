@@ -54,8 +54,8 @@
   <text x="38" y="127" class="panel-sub">1,089 difficult/corrupt PDFs from the pdf.js test suite</text>
   <rect x="28" y="145" width="477.0" height="28" rx="5" fill="#eef2ff"/>
   <text x="106" y="163" text-anchor="end" class="label-hi">yolowpdf 0.3</text>
-  <rect x="116" y="150" width="99.0" height="18" rx="4" fill="url(#primaryGrad)"/>
-  <text x="225.0" y="163" class="val-hi">1,170 files/s  (0.709 s wall · 830/1089)</text>
+  <rect x="116" y="150" width="83.0" height="18" rx="4" fill="url(#primaryGrad)"/>
+  <text x="209.0" y="163" class="val-hi">1,170 files/s  (0.709 s wall · 830/1089)</text>
   <text x="106" y="205" text-anchor="end" class="label">pymupdf4llm*</text>
   <rect x="116" y="192" width="8.0" height="18" rx="4" fill="#94a3b8"/>
   <text x="134.0" y="205" class="val">1.31 files/s  (640.9 s wall · 841/1089)</text>

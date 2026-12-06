@@ -55,7 +55,7 @@
   <text x="32.0" y="107" class="label-hi" fill="#4f46e5">1. SIMD File Core</text>
   <text x="32.0" y="124" class="kpi-sub">hw/ &amp; Stream Layer</text>
   <circle cx="35.0" cy="150" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="154" class="note">64-bit RFC1951 Inflate + 16B copy</text>
+  <text x="43.0" y="154" class="note">64-bit Inflate + 16B wildcopy</text>
   <circle cx="35.0" cy="174" r="2.5" fill="#4f46e5"/>
   <text x="43.0" y="178" class="note">AVX2/SSSE3 vpshufb PDF lexer</text>
   <circle cx="35.0" cy="198" r="2.5" fill="#4f46e5"/>
@@ -63,7 +63,7 @@
   <circle cx="35.0" cy="222" r="2.5" fill="#4f46e5"/>
   <text x="43.0" y="226" class="note">Flat SlotTable &amp; xref repair</text>
   <circle cx="35.0" cy="246" r="2.5" fill="#4f46e5"/>
-  <text x="43.0" y="250" class="note">PROT_NONE guard-page verified</text>
+  <text x="43.0" y="250" class="note">PROT_NONE lexer/Flate tests</text>
   <line x1="209.2" y1="184.0" x2="221.2" y2="184.0" stroke="#4f46e5" stroke-width="1.8" marker-end="url(#arrow)"/>
   <rect x="223.2" y="86" width="187.2" height="196" rx="10" fill="#ffffff" stroke="#bae6fd" stroke-width="1.5" filter="url(#cardShadow)"/>
   <rect x="223.2" y="86" width="187.2" height="48" rx="10" fill="#f0f9ff"/>
@@ -119,13 +119,13 @@
   <text x="844.8" y="107" class="label-hi" fill="#d97706">5. Multi-Gen PageOcr</text>
   <text x="844.8" y="124" class="kpi-sub">yolowpdf-ocr (CPU / CUDA)</text>
   <circle cx="847.8" cy="150" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="154" class="note">YolowOCR v4 (721M) &amp; v2 (110M)</text>
+  <text x="855.8" y="154" class="note">v4 (1.45 GB) &amp; v2 (110 MB)</text>
   <circle cx="847.8" cy="174" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="178" class="note">AVX2+FMA CPU + persistent pool</text>
+  <text x="855.8" y="178" class="note">AVX2+FMA CPU + thread pool</text>
   <circle cx="847.8" cy="198" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="202" class="note">3-tier PTX sm_61..sm_120 (RTX)</text>
+  <text x="855.8" y="202" class="note">3-tier PTX: sm_61..sm_120</text>
   <circle cx="847.8" cy="222" r="2.5" fill="#d97706"/>
-  <text x="855.8" y="226" class="note">sm_80+ native BF16 Tensor Core</text>
+  <text x="855.8" y="226" class="note">sm_80+ BF16 Tensor Core MMA</text>
   <circle cx="847.8" cy="246" r="2.5" fill="#d97706"/>
   <text x="855.8" y="250" class="note">GPU-resident Layout + MTP-4</text>
   <rect x="20" y="298" width="1000" height="54" rx="10" fill="#ffffff" stroke="#e2e8f0" filter="url(#cardShadow)"/>
